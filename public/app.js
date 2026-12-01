@@ -249,13 +249,14 @@ function monthRange(date) {
   const d=new Date(date+'T12:00:00'), last=new Date(d.getFullYear(),d.getMonth()+1,0);
   return [date.slice(0,8)+'01',`${last.getFullYear()}-${String(last.getMonth()+1).padStart(2,'0')}-${String(last.getDate()).padStart(2,'0')}`];
 }
-let pageLoadGeneration=0,refreshGeneration=0;
+let pageLoadGeneration=0,refreshGeneration=0,managementGoalGeneration=0;
 function backgroundRefreshAllowed(){const resolve=$('#ticket-answer-form [name=resolve]');return !modal.open&&!document.activeElement?.matches('input,select,textarea')&&!$('#ticket-answer-form textarea')?.value&&!$('#ticket-answer-form [type=file]')?.files.length&&(!resolve||resolve.checked===resolve.defaultChecked);}
 async function load(options={}) {
  if(labOperator()&&!['laboratory','labSpecimens','labMoisture','labMoldingSheet'].includes(state.page))state.page='laboratory';
  if(engineeringRole()&&!['tickets','ticketView','ticketReport','ticketLabDocument',...labPages].includes(state.page))state.page='tickets';
  if(state.user.role==='manutencao'&&!['equipmentMaintenance','maintenanceReport'].includes(state.page))state.page='equipmentMaintenance';
  const generation=++pageLoadGeneration,page=state.page,patch={},tasks=[];
+ const goalGeneration=managementGoalGeneration;
  const fetchState=(key,path)=>tasks.push(api(path).then(value=>{patch[key]=value;}));
  fetchState('meta','/meta');
  if(canAppointmentChanges()){if(page==='requests')fetchState('appointmentChanges','/appointment-change-requests');}else{patch.appointmentChangeSummary=null;patch.appointmentChanges=[];}
@@ -346,6 +347,15 @@ async function load(options={}) {
  if(page==='settings'){fetchState('users','/users');fetchState('audit','/audit');if(canLab())fetchState('labPolicy','/laboratory/policy');}
  await Promise.all(tasks);
  if(generation!==pageLoadGeneration||page!==state.page||(options.canCommit&&!options.canCommit()))return false;
+ if(patch.management){
+  if(goalGeneration===managementGoalGeneration){
+   managementGoalGeneration++;
+  }else{
+   // A goal filter changed while the other management panels were loading.
+   const {production,goals,goalUnit}=state.management;
+   Object.assign(patch.management,{production,goals,goalUnit});
+  }
+ }
  if(patch.ticketSummary)patch.ticketNeedsRefresh=false;if(patch.maintenanceSummary)patch.maintenanceNeedsRefresh=false;
  Object.assign(state,patch);const ownProfile=patch.meta?.profiles?.find(p=>p.id===state.user?.id);if(ownProfile)state.user.name=ownProfile.name;return true;
 }
@@ -495,12 +505,8 @@ function bindPage() {
   if($('#export'))$('#export').onclick=state.page==='changes'?exportChanges:state.page==='production'?exportProduction:exportCsv;
   bindChangesAndCustomers();
   if($('#management-fleet-date'))$('#management-fleet-date').onchange=async e=>{if(e.target.value){state.managementDate=e.target.value;await refresh();}};
-  $$('[data-goals-period]').forEach(button=>button.onclick=async()=>{state.goalHistoryPeriod=button.dataset.goalsPeriod;await refresh();});
-  $$('[data-goal-month]').forEach(button=>button.onclick=async()=>{state.managementMonth=button.dataset.goalMonth;await refresh();});
-  if($('#management-goal-month'))$('#management-goal-month').onchange=async e=>{if(e.target.value){state.managementMonth=e.target.value;await refresh();}};
-  if($('#management-goal-unit'))$('#management-goal-unit').onchange=async e=>{state.managementGoalUnit=e.target.value;await refresh();};
+  bindManagementGoalCard();
   if($('#management-adjust-fleet'))$('#management-adjust-fleet').onclick=cbForm;
-  if($('#management-adjust-goal'))$('#management-adjust-goal').onclick=()=>goalForm(state.management.production,state.management.goalUnit);
   if($('#production-filters'))bindProductionFilters($('#production-filters'));
   if($('#adjust-fleet'))$('#adjust-fleet').onclick=()=>fleetForm();
   if($('#edit-goal'))$('#edit-goal').onclick=()=>goalForm(state.page==='production'?state.productionReport:state.production);
@@ -1043,8 +1049,8 @@ function managementUnitSummary(overview) {
 function managementPage(){
   if(!canManageProduction())return '<div class="empty">Acesso reservado ao Gerente e Programador.</div>';
   const m=state.management;if(!m)return '<div class="empty">Carregando gerência…</div>';
-  const fleet=m.fleet.days[0],p=m.production;
-  return heading('Gerência','Bombas, caminhões disponíveis e metas da unidade '+unitLabel('Cascavel – PR')+'.',managementUnitSummary(m.unitOverview))+`<div class="notice">As alterações ficam registradas com usuário, data e hora. O Gerente e o Programador podem gerenciar esta área; o Controlador consulta os indicadores na agenda.</div><div class="management-grid"><section class="panel management-card"><div class="panel-header"><h2>Caminhões betoneira disponíveis</h2></div><div class="management-card-scroll" tabindex="0" role="region" aria-label="Caminhões betoneira e bombas"><div class="management-body"><label>Consultar frota da data<input type="date" id="management-fleet-date" value="${state.managementDate}"></label><div class="management-value">${fleet.trucks} <span>CBs disponíveis</span></div><p>${fleet.registry?'Contagem automática dos CBs ativos cadastrados.':'Quantidade anterior ao cadastro da frota.'} ${fleet.maintenance_trucks||0} em manutenção nesta data.${fleet.roster_applied?' Produção limitada aos '+fleet.scheduled_trucks+' CBs da escala salva.':''}</p><button class="primary" id="management-adjust-fleet">${icon('truck')} Cadastrar caminhão betoneira</button><small>Cadastre cada CB com número e placa. A disponibilidade desconta automaticamente as manutenções confirmadas.</small></div><section class="management-pumps"><div class="panel-header"><h2>Bombas cadastradas</h2><button class="soft" id="new-pump">${icon('plus')} Cadastrar bomba</button></div>${state.meta.pumps.map(p=>`<div class="list-row"><div><strong>${esc(p.name)}</strong><small>${esc(p.description||'Bombeamento de concreto')} · ${esc(p.plate||'Sem placa')} · ${p.active?'Ativa':'Inativa'}</small></div><div class="actions">${p.maintenance?`<button data-legacy-pump="${p.id}">Liberar bloqueio antigo</button>`:''}<button data-equipment-edit="bomba:${p.id}">Editar equipamento</button><button data-equipment-active="bomba:${p.id}">${p.active?'Inativar equipamento':'Ativar equipamento'}</button><span class="badge ${p.maintenance||state.maintenances.some(m=>m.pump_id===p.id)?'pendente':'concluido'}">${p.maintenance?'Bloqueio antigo':state.maintenances.some(m=>m.pump_id===p.id)?'Manutenção na data':'Sem bloqueio nesta data'}</span><button data-schedule-maintenance="${p.id}">Programar manutenção</button></div></div>`).join('')||'<div class="empty">Cadastre os códigos e descrições das bombas da filial.</div>'}</section>${managementCbs()}</div></section><section class="panel management-card"><div class="panel-header"><h2>Meta mensal de volume</h2></div><div class="management-card-scroll" tabindex="0" role="region" aria-label="Meta mensal e histórico"><div class="management-body"><div class="management-goal-filters">${state.units?.length>1?`<label>Filial da meta<select id="management-goal-unit">${unitOptionsMarkup(state.units,m.goalUnit)}</select></label>`:''}<label>Consultar mês da meta<input type="month" id="management-goal-month" value="${state.managementMonth}"></label></div><div class="management-value">${p.target?num(p.target):'Não definida'} <span>${p.target?'m³ de meta':''}</span></div><p>${num(p.programmed)} m³ programados${p.target?' · '+num(p.percent)+'% da meta':''}.</p><button class="primary" id="management-adjust-goal">${icon('chart')} ${p.target?'Alterar meta mensal':'Definir meta mensal'}</button><small>O volume programado e os percentuais são calculados automaticamente pelas agendas.</small></div>${goalHistoryTable()}</div></section></div>${shiftManagementSection()}`;
+  const fleet=m.fleet.days[0];
+  return heading('Gerência','Bombas, caminhões disponíveis e metas da unidade '+unitLabel('Cascavel – PR')+'.',managementUnitSummary(m.unitOverview))+`<div class="notice">As alterações ficam registradas com usuário, data e hora. O Gerente e o Programador podem gerenciar esta área; o Controlador consulta os indicadores na agenda.</div><div class="management-grid"><section class="panel management-card"><div class="panel-header"><h2>Caminhões betoneira disponíveis</h2></div><div class="management-card-scroll" tabindex="0" role="region" aria-label="Caminhões betoneira e bombas"><div class="management-body"><label>Consultar frota da data<input type="date" id="management-fleet-date" value="${state.managementDate}"></label><div class="management-value">${fleet.trucks} <span>CBs disponíveis</span></div><p>${fleet.registry?'Contagem automática dos CBs ativos cadastrados.':'Quantidade anterior ao cadastro da frota.'} ${fleet.maintenance_trucks||0} em manutenção nesta data.${fleet.roster_applied?' Produção limitada aos '+fleet.scheduled_trucks+' CBs da escala salva.':''}</p><button class="primary" id="management-adjust-fleet">${icon('truck')} Cadastrar caminhão betoneira</button><small>Cadastre cada CB com número e placa. A disponibilidade desconta automaticamente as manutenções confirmadas.</small></div><section class="management-pumps"><div class="panel-header"><h2>Bombas cadastradas</h2><button class="soft" id="new-pump">${icon('plus')} Cadastrar bomba</button></div>${state.meta.pumps.map(p=>`<div class="list-row"><div><strong>${esc(p.name)}</strong><small>${esc(p.description||'Bombeamento de concreto')} · ${esc(p.plate||'Sem placa')} · ${p.active?'Ativa':'Inativa'}</small></div><div class="actions">${p.maintenance?`<button data-legacy-pump="${p.id}">Liberar bloqueio antigo</button>`:''}<button data-equipment-edit="bomba:${p.id}">Editar equipamento</button><button data-equipment-active="bomba:${p.id}">${p.active?'Inativar equipamento':'Ativar equipamento'}</button><span class="badge ${p.maintenance||state.maintenances.some(m=>m.pump_id===p.id)?'pendente':'concluido'}">${p.maintenance?'Bloqueio antigo':state.maintenances.some(m=>m.pump_id===p.id)?'Manutenção na data':'Sem bloqueio nesta data'}</span><button data-schedule-maintenance="${p.id}">Programar manutenção</button></div></div>`).join('')||'<div class="empty">Cadastre os códigos e descrições das bombas da filial.</div>'}</section>${managementCbs()}</div></section>${managementGoalCard()}</div>${shiftManagementSection()}`;
 }
 
 function maintenanceOnDay(date,pumpId){
@@ -1311,6 +1317,92 @@ window.addEventListener('offline',()=>{state.onlineUsers=[];state.onlineUpdatedA
 
 function reportWorkName(row){const name=String(row.work_name||'').trim();return customerName(name)===customerName(row.customer)?'':name;}
 
+function managementGoalCard(){
+ const {production:p,goals,goalUnit}=state.management;
+ const selectedUnit=managementGoalUnit();
+ const busy=selectedUnit!==goalUnit||p.month!==state.managementMonth||goals.period!==(state.goalHistoryPeriod||'past');
+ return `<section class="panel management-card" id="management-goal-card"${busy?' aria-busy="true"':''}>
+  <div class="panel-header"><h2>Meta mensal de volume</h2></div>
+  <div class="management-card-scroll" tabindex="0" role="region" aria-label="Meta mensal e histórico">
+   <div class="management-body">
+    <div class="management-goal-filters">${state.units?.length>1?`<label>Filial da meta<select id="management-goal-unit">${unitOptionsMarkup(state.units,selectedUnit)}</select></label>`:''}<label>Consultar mês da meta<input type="month" id="management-goal-month" value="${p.month}"${busy?' disabled':''}></label></div>
+    <div class="management-value">${p.target?num(p.target):'Não definida'} <span>${p.target?'m³ de meta':''}</span></div>
+    <p>${num(p.programmed)} m³ programados${p.target?' · '+num(p.percent)+'% da meta':''}.</p>
+    <button class="primary" id="management-adjust-goal"${busy?' disabled':''}>${icon('chart')} ${p.target?'Alterar meta mensal':'Definir meta mensal'}</button>
+    <div class="muted" role="status" id="management-goal-status"${busy?'':' hidden'}>Carregando metas…</div>
+    <small>O volume programado e os percentuais são calculados automaticamente pelas agendas.</small>
+   </div>
+   ${goalHistoryTable()}
+  </div>
+ </section>`;
+}
+function bindManagementGoalCard(){
+ const card=$('#management-goal-card');
+ if(!card)return;
+ async function changeMonth(month){
+  if(!month)return;
+  state.managementMonth=month;
+  await refresh();
+ }
+ $$('[data-goals-period]',card).forEach(button=>button.onclick=()=>{
+  state.goalHistoryPeriod=button.dataset.goalsPeriod;
+  return refreshManagementGoal();
+ });
+ $$('[data-goal-month]',card).forEach(button=>button.onclick=()=>{
+  if(!card.hasAttribute('aria-busy'))return changeMonth(button.dataset.goalMonth);
+ });
+ $('#management-goal-month',card).onchange=event=>changeMonth(event.target.value);
+ const unit=$('#management-goal-unit',card);
+ if(unit)unit.onchange=()=>{
+  state.managementGoalUnit=unit.value;
+  return refreshManagementGoal();
+ };
+ $('#management-adjust-goal',card).onclick=()=>goalForm(state.management.production,state.management.goalUnit);
+}
+async function refreshManagementGoal(){
+ const {user,unitId,managementMonth:month}=state;
+ const goalUnit=managementGoalUnit(),period=state.goalHistoryPeriod||'past';
+ const m=state.management,options=unitRequestOptions(goalUnit);
+ const unitChanged=m.goalUnit!==goalUnit;
+ const reloadGoal=unitChanged||m.production.month!==month;
+ const reloadHistory=unitChanged||m.goals.period!==period;
+ const card=$('#management-goal-card');
+ if(!reloadGoal&&!reloadHistory&&!card.hasAttribute('aria-busy'))return;
+ const generation=++managementGoalGeneration;
+ const current=()=>generation===managementGoalGeneration&&state.page==='management'&&state.user===user&&state.unitId===unitId&&state.managementMonth===month;
+ if(reloadGoal||reloadHistory){
+  card.setAttribute('aria-busy','true');
+  $('#management-goal-status',card).hidden=false;
+  $('#management-goal-month',card).disabled=true;
+  $('#management-adjust-goal',card).disabled=true;
+  try{
+   const [production,goals]=await Promise.all([
+    reloadGoal?api('/production?month='+month,options):m.production,
+    reloadHistory?api('/production/goals?period='+period,options):m.goals
+   ]);
+   if(!current())return;
+   Object.assign(state.management,{production,goals,goalUnit});
+  }catch(error){
+   if(!current())return;
+   state.managementGoalUnit=m.goalUnit===unitId?undefined:m.goalUnit;
+   state.goalHistoryPeriod=state.management.goals.period;
+   toast(error.message,true);
+  }
+ }
+ const currentCard=$('#management-goal-card');
+ const scroll=$('.management-card-scroll',currentCard).scrollTop;
+ const active=document.activeElement;
+ let focus;
+ if(currentCard.contains(active)){
+  if(active.dataset.goalsPeriod)focus=`[data-goals-period="${active.dataset.goalsPeriod}"]`;
+  else if(active.id)focus='#'+active.id;
+ }
+ currentCard.outerHTML=managementGoalCard();
+ bindManagementGoalCard();
+ const updatedCard=$('#management-goal-card');
+ $('.management-card-scroll',updatedCard).scrollTop=scroll;
+ if(focus)$(focus,updatedCard)?.focus({preventScroll:true});
+}
 function goalHistoryTable(){
  const data=state.management.goals,period=data.period;
  return `<div class="goal-history"><div class="goal-history-heading"><h3>Histórico de metas</h3><div class="segmented" aria-label="Período das metas"><button data-goals-period="past" class="${period==='past'?'selected':''}" aria-pressed="${period==='past'}">Metas anteriores</button><button data-goals-period="future" class="${period==='future'?'selected':''}" aria-pressed="${period==='future'}">Metas futuras</button></div></div><p class="muted">${period==='past'?'Meses anteriores':'Meses posteriores'} ao mês atual (${fmt(data.current_month+'-01',{month:'long',year:'numeric'})}). Selecione um mês para consultar ou alterar a meta.</p><div class="table-wrap"><table><thead><tr><th>MÊS</th><th>META</th><th>PROGRAMADO</th><th>ATINGIDO / ENTREGUE</th></tr></thead><tbody>${data.rows.map(goal=>`<tr><td><button class="goal-history-month" data-goal-month="${goal.month}" title="Consultar meta de ${esc(fmt(goal.month+'-01',{month:'long',year:'numeric'}))}">${esc(fmt(goal.month+'-01',{month:'long',year:'numeric'}))}</button></td><td>${num(goal.target)} m³</td><td>${num(goal.programmed)} m³<small>${num(goal.percent)}%</small></td><td>${num(goal.delivered)} m³<small>${num(goal.delivery_percent)}%${goal.missing?' · '+goal.missing+' obra(s) sem entrega informada':''}</small></td></tr>`).join('')||`<tr><td colspan="4"><div class="empty">Nenhuma meta ${period==='past'?'anterior':'futura'} cadastrada.</div></td></tr>`}</tbody></table></div><p class="goal-history-note">O atingido considera o volume entregue informado. Obras canceladas saem do programado; entregas já informadas são preservadas. Os percentuais usam a meta de cada mês.</p></div>`;

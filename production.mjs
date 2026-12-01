@@ -64,11 +64,11 @@ function summarizeProduction({month,reference,basis,target,daily,sellers}){
   };
 }
 
-export async function monthlyProductionReport(month,{reference=reportDate(),basis='mon_sat'}={},units){
+export async function monthlyProductionReport(month,{reference=reportDate(),basis='mon_sat'}={},units,session){
   const calendar=projectionDays(month,reference,basis);
   const from=calendar[0].date,to=calendar.at(-1).date;
   const reports=await Promise.all(units.map(async unit=>{
-    await syncUnitAccounts(unit.id);
+    await syncUnitAccounts(unit.id,session);
     return withUnit(unit.id,async()=>{
       const [production,fleet]=await Promise.all([
         monthlyProduction(month,{reference,basis}),

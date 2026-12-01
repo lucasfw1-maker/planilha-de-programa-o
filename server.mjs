@@ -27,7 +27,7 @@ import {saveCustomer,customerKey,customerName,customerAddresses,customerWorks} f
 import {changeKind,recordChange,searchName} from './changes.mjs';
 import {query, one, run, transaction, initialize, withUnit} from './storage.mjs';
 import {DEFAULT_UNIT, unitById, canAccessAllUnits, concresuperProduction, concresuperMultiUnit} from './unit-scope.mjs';
-import {accountTable, sessionTable, photoTable, initializeUnitAccounts, syncUnitAccounts, unitSessionDetails} from './unit-accounts.mjs';
+import {accountTable, sessionTable, photoTable, initializeUnitAccounts, syncUnitAccounts, unitSessionDetails, readUnitSession} from './unit-accounts.mjs';
 import {randomBytes, scryptSync, timingSafeEqual, createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
@@ -234,7 +234,8 @@ async function body(req, limit=32768) {
 async function session(req) {
   const token = (req.headers.cookie || '').split(';').map(x => x.trim()).find(x => x.startsWith('session='))?.slice(8);
   if (!token) return;
-  const user = await accountScope(()=>one(`SELECT u.* FROM ${sessionTable} s JOIN ${accountTable} u ON u.id=s.user_id WHERE s.token=? AND s.expires>? AND u.active=1`, digest(token), Date.now()));
+  const hash=digest(token),now=Date.now();
+  const user=concresuperMultiUnit?await readUnitSession(hash,now):await one(`SELECT u.* FROM ${sessionTable} s JOIN ${accountTable} u ON u.id=s.user_id WHERE s.token=? AND s.expires>? AND u.active=1`,hash,now);
   if (user && roles.includes(user.role)) return user;
 }
 async function login(res, u) {
@@ -316,7 +317,7 @@ async function api(req,res,url){
   if(user&&requested&&!['/api/session','/api/logout','/api/login'].includes(path)&&!details.units.some(unit=>unit.id===requested))fail('Acesso não permitido para esta unidade.',403);
   const accountRoute=/^\/api\/(?:session|login|signup|bootstrap|logout|change-password|presence|profile\/photo|users(?:\/\d+(?:\/photo)?)?)$/.test(path);
   if(accountRoute||!user||user.status!=='aprovado'||user.must_change)return dispatchApi(req,res,url,user??null,details.unitId,requested);
-  if(!(path.startsWith('/api/laboratory')||path.startsWith('/api/technical-tickets')||path==='/api/presentation-seed'||path==='/api/production/report'||path==='/api/production/units'))await syncUnitAccounts(details.unitId);
+  if(!(path.startsWith('/api/laboratory')||path.startsWith('/api/technical-tickets')||path==='/api/presentation-seed'||path==='/api/production/report'||path==='/api/production/units'))await syncUnitAccounts(details.unitId,user);
   return withUnit(details.unitId,()=>dispatchApi(req,res,url,user,details.unitId,requested));
 }
 async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, requestedUnit=null) {
@@ -333,7 +334,7 @@ async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, re
     const u = knownUser===undefined?await session(req):knownUser;
     return {
       user: u ? safeUser(u) : null,
-      needsSetup: !await one(`SELECT id FROM ${accountTable} LIMIT 1`),
+      needsSetup: !u && !await one(`SELECT id FROM ${accountTable} LIMIT 1`),
       branch: unitLabel(activeUnit),
       ...accountSession(u,requestedUnit),
       ...(concresuperProduction && {concresuperProduction: true, availableRoles: roles})
@@ -529,7 +530,7 @@ async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, re
     const reference=url.searchParams.get('reference');
     const report=await monthlyProductionReport(checkMonth(url.searchParams.get('month')),{
       reference:reference?date(reference):undefined,basis:url.searchParams.get('basis')||'mon_sat'
-    },units);
+    },units,u);
     const versions=await scopedPhotoVersions([...new Set(report.production.sellers.map(seller=>seller.id))]);
     for(const seller of report.production.sellers)seller.photo_version=versions.get(seller.id)??null;
     return report;
@@ -871,6 +872,7 @@ const assets = {
   '/concretlog-logo.png': ['concretlog-logo.png', 'image/png'],
   '/concretlog-symbol.png': ['concretlog-symbol.png', 'image/png'],
   '/concretlog-hero.png': ['concretlog-hero.png', 'image/png'],
+  '/concretlog-hero.webp': ['concretlog-hero.webp', 'image/webp'],
   '/concresuper-symbol.png': ['concresuper-symbol.png', 'image/png'],
   '/logo-concresuper.png': ['logo-concresuper.png', 'image/png'],
   '/favicon.svg': ['favicon.svg', 'image/svg+xml'],

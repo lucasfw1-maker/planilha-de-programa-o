@@ -6,6 +6,8 @@ Este projeto é exclusivo da **Concresuper — Cascavel PR**. Não altere o proj
 
 Use `lucasfw1-maker/planilha-de-programa-o`, com os arquivos desta aplicação. Não substitua o repositório `Sistema-` do consórcio. A branch de produção deve conter `vercel.json`, `api/index.mjs`, `storage.mjs`, `schema.mjs`, `server.mjs`, `public/` e os manifests de dependências.
 
+Envie as atualizações da Concresuper para a branch `concresuper`. O projeto de apresentação acompanha a branch `apresentacao`, e o site comercial acompanha `main`. A Vercel aceita o build de produção de cada aplicação operacional apenas pela sua branch.
+
 ## 2. Banco próprio
 
 Crie um banco Turso/libSQL **novo e separado**, dedicado à concreteira, pela conta do provedor ou integração disponível na hospedagem. Não use o banco nem tokens do sistema de obras.

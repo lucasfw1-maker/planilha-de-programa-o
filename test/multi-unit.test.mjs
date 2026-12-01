@@ -148,6 +148,25 @@ test('relatÃ³rio e indicadores consolidam somente as filiais autorizadas e mantÃ
     await booking('cascavel',cascavel,'Concreto cancelado','10:00',40,5,'cancelado');
     await booking('toledo',toledo,'Concreto Toledo','07:00',60,null);
     await booking('toledo',toledo,'Concreto entregue','10:00',10,15,'concluido');
+    const shiftDate=month+'-15';
+    for(const [unit,customer] of [['cascavel','CONCRETO CASCAVEL'],['toledo','CONCRETO TOLEDO']]){
+      const agenda=(await ok('/appointments?from='+day+'&to='+day,{cookie,unit})).data;
+      assert(agenda.some(row=>row.customer===customer));
+      assert(agenda.every(row=>row.seller_id===(unit==='cascavel'?cascavel:toledo).data.id));
+      const standardReport=(await ok('/report?from='+day+'&to='+day,{cookie,unit})).data;
+      assert(standardReport.some(row=>row.customer===customer));
+      assert(standardReport.every(row=>row.seller_id===(unit==='cascavel'?cascavel:toledo).data.id));
+      const driver=await ok('/shifts/drivers',{cookie,unit,method:'POST',body:{name:'Motorista '+unit}});
+      await ok('/shifts',{cookie,unit,method:'POST',body:{
+        date:shiftDate,branch:'pacaembu',expected_revision:0,drivers:[{driver_id:driver.data.id,cb_id:null,time:'07:00'}],pumps:[]
+      }});
+    }
+    for(const unit of ['cascavel','toledo']){
+      const shifts=(await ok('/shifts?from='+shiftDate+'&to='+shiftDate+'&branch=pacaembu',{cookie,unit})).data;
+      assert.equal(shifts.length,1);
+      const saved=(await ok('/shifts/'+shifts[0].id,{cookie,unit})).data;
+      assert.equal(saved.drivers[0].driver_name,'Motorista '+unit);
+    }
     await ok('/production',{cookie,unit:'cascavel',method:'PATCH',body:{month,volume:100}});
     await ok('/production',{cookie,unit:'toledo',method:'PATCH',body:{month,volume:200}});
     await ok('/fleet',{cookie,unit:'cascavel',method:'PATCH',body:{date:day,trucks:3}});

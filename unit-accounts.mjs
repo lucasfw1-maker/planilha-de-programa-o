@@ -15,7 +15,16 @@ let initialization;
 
 export async function initializeUnitAccounts() {
   if (!concresuperMultiUnit) return;
-  initialization ??= withUnit(DEFAULT_UNIT, () => transaction(async () => {
+  initialization ??= withUnit(DEFAULT_UNIT, initializeCenter).catch(error => {
+    initialization = undefined;
+    throw error;
+  });
+  await initialization;
+}
+
+async function initializeCenter() {
+  if (await one('SELECT 1 FROM settings WHERE key=?', migrationKey)) return;
+  await transaction(async () => {
     if (await one('SELECT 1 FROM settings WHERE key=?', migrationKey)) return;
     const units = UNITS.map(({id}) => "'" + id + "'").join(', ');
     await run(`CREATE TABLE IF NOT EXISTS unit_accounts (
@@ -80,11 +89,16 @@ export async function initializeUnitAccounts() {
         END`);
     }
     await run('INSERT INTO settings (key,value) VALUES (?,?)', migrationKey, '1');
-  })).catch(error => {
-    initialization = undefined;
-    throw error;
   });
-  await initialization;
+}
+
+export function readUnitSession(token,now) {
+  return withUnit(DEFAULT_UNIT,()=>one(`
+    SELECT u.*,
+      (SELECT CAST(value AS INTEGER) FROM settings WHERE key=?) AS unit_account_revision,
+      (SELECT value FROM settings WHERE key=?) AS cascavel_projection
+    FROM unit_sessions s JOIN unit_accounts u ON u.id=s.user_id
+    WHERE s.token=? AND s.expires>? AND u.active=1`,revisionKey,projectionKey,token,now));
 }
 
 async function readProjectionSnapshot(unitId) {
@@ -101,18 +115,36 @@ async function readProjectionSnapshot(unitId) {
   return {revision, accounts, fingerprint};
 }
 
-async function readProjectionMarker() {
-  const record = await one('SELECT value FROM settings WHERE key=?', projectionKey);
-  return record && JSON.parse(record.value);
+function parseProjectionMarker(value) {
+  if (!value) return;
+  try {
+    const marker = JSON.parse(value);
+    if (Number.isSafeInteger(marker?.revision)) return marker;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
 }
 
-export async function syncUnitAccounts(unitId) {
+async function readProjectionMarker() {
+  return parseProjectionMarker((await one('SELECT value FROM settings WHERE key=?',projectionKey))?.value);
+}
+
+export async function syncUnitAccounts(unitId,session) {
   if (!unitById(unitId)) throw Object.assign(new Error('Unidade inválida.'), {status:400});
   if (!concresuperMultiUnit) return;
   await initializeUnitAccounts();
+  // The revision comes from the same fresh database read as this request's authorization.
+  const observedRevision=session?.unit_account_revision;
+  const hasObservedRevision=Number.isSafeInteger(observedRevision)&&observedRevision>=0;
+  if(hasObservedRevision){
+    const marker=unitId===DEFAULT_UNIT
+      ? parseProjectionMarker(session.cascavel_projection)
+      : await withUnit(unitId,readProjectionMarker);
+    if(marker?.revision>=observedRevision)return;
+  }
   const {revision, accounts, fingerprint} = await readProjectionSnapshot(unitId);
   await withUnit(unitId, async () => {
-    if ((await readProjectionMarker())?.revision >= revision) return;
+    if (!hasObservedRevision && (await readProjectionMarker())?.revision >= revision) return;
     await transaction(async () => {
       const marker = await readProjectionMarker();
       if (marker?.revision >= revision) return;
