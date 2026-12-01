@@ -20,7 +20,7 @@ import {gravelValue,slumpValue} from './concrete.mjs';
 import {contactFields} from './contacts.mjs';
 import {bookingInformationSummary,commercialCode,savedCustomerCode,withCustomerCodes} from './commercial.mjs';
 import {slotWindow,overlaps} from './maintenance.mjs';
-import {checkMonth,monthlyProduction,monthlyGoalHistory} from './production.mjs';
+import {checkMonth,monthlyProduction,monthlyGoalHistory,monthlyProductionReport,monthlyProductionByUnit} from './production.mjs';
 import {estimateTrips,fleetRange} from './fleet.mjs';
 import {localDay} from './changes.mjs';
 import {saveCustomer,customerKey,customerName,customerAddresses,customerWorks} from './customers.mjs';
@@ -57,6 +57,18 @@ function accountUnit(value, fallback=DEFAULT_UNIT){
 }
 function accountSession(u,requested){
   return concresuperMultiUnit?unitSessionDetails(u,requested):{};
+}
+function reportUnits(u,activeUnit,selection){
+  if(!concresuperMultiUnit)fail('Recurso indisponível nesta implantação.',404);
+  if(!manager(u))fail('Sem permissão.',403);
+  const allowed=accountSession(u,activeUnit).units;
+  if(selection==='all')return allowed;
+  const selected=selection===null?[activeUnit]:selection.split(',');
+  const ids=new Set(selected);
+  if(ids.size!==selected.length||selected.some(id=>!unitById(id)))fail('Selecione filiais válidas para o relatório.');
+  const units=allowed.filter(unit=>ids.has(unit.id));
+  if(units.length!==ids.size)fail('Acesso não permitido para esta unidade.',403);
+  return units;
 }
 async function accountAudit(u,action,entity,id,detail,unit){
   if(!concresuperMultiUnit)return audit(u,action,entity,id,detail);
@@ -304,7 +316,7 @@ async function api(req,res,url){
   if(user&&requested&&!['/api/session','/api/logout','/api/login'].includes(path)&&!details.units.some(unit=>unit.id===requested))fail('Acesso não permitido para esta unidade.',403);
   const accountRoute=/^\/api\/(?:session|login|signup|bootstrap|logout|change-password|presence|profile\/photo|users(?:\/\d+(?:\/photo)?)?)$/.test(path);
   if(accountRoute||!user||user.status!=='aprovado'||user.must_change)return dispatchApi(req,res,url,user??null,details.unitId,requested);
-  if(!(path.startsWith('/api/laboratory')||path.startsWith('/api/technical-tickets')||path==='/api/presentation-seed'))await syncUnitAccounts(details.unitId);
+  if(!(path.startsWith('/api/laboratory')||path.startsWith('/api/technical-tickets')||path==='/api/presentation-seed'||path==='/api/production/report'||path==='/api/production/units'))await syncUnitAccounts(details.unitId);
   return withUnit(details.unitId,()=>dispatchApi(req,res,url,user,details.unitId,requested));
 }
 async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, requestedUnit=null) {
@@ -511,6 +523,20 @@ async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, re
   if(path==='/api/production/goals'&&method==='GET'){
     if(!manager(u))fail('Sem permissão.',403);
     return monthlyGoalHistory(url.searchParams.get('period')||'past');
+  }
+  if(path==='/api/production/report'&&method==='GET'){
+    const units=reportUnits(u,activeUnit,url.searchParams.get('units'));
+    const reference=url.searchParams.get('reference');
+    const report=await monthlyProductionReport(checkMonth(url.searchParams.get('month')),{
+      reference:reference?date(reference):undefined,basis:url.searchParams.get('basis')||'mon_sat'
+    },units);
+    const versions=await scopedPhotoVersions([...new Set(report.production.sellers.map(seller=>seller.id))]);
+    for(const seller of report.production.sellers)seller.photo_version=versions.get(seller.id)??null;
+    return report;
+  }
+  if(path==='/api/production/units'&&method==='GET'){
+    const units=reportUnits(u,activeUnit,'all');
+    return monthlyProductionByUnit(checkMonth(url.searchParams.get('month')),units);
   }
   if(path==='/api/production' && method==='GET') {
     if(!manager(u))fail('Sem permissão.',403);

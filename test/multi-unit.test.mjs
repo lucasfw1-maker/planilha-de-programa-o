@@ -120,3 +120,80 @@ test('seis unidades mantêm dados e cadastros separados e preservam o acesso do 
     await rm(dir,{recursive:true,force:true});
   }
 });
+
+test('relatório e indicadores consolidam somente as filiais autorizadas e mantêm a meta de cada uma',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'concretlog-multi-production-'));
+  const server=await start(join(dir,'cascavel.sqlite'),true);
+  try {
+    async function ok(path,options) {
+      const result=await server.request(path,options);
+      assert.equal(result.status,200,JSON.stringify(result.data));
+      return result;
+    }
+    const bootstrap=await ok('/bootstrap',{method:'POST',body:{name:'Programador Teste',username:'programador.teste',password}});
+    const cookie=bootstrap.cookie;
+    const month='2027-01',day=month+'-08';
+    const monthly='/production/report?month='+month+'&reference='+month+'-19&basis=mon_fri';
+    const [cascavel,toledo]=await Promise.all(['cascavel','toledo'].map(unit=>ok('/users',{
+      cookie,method:'POST',unit,body:{name:'Vendedor Teste',username:'vendedor.'+unit,password,role:'vendedor',unitId:unit}
+    })));
+    async function booking(unit,seller,customer,start,planned,delivered,status='confirmado'){
+      const result=await ok('/appointments',{cookie,unit,method:'POST',body:{
+        customer,work_name:'Obra Teste',work:'Rua Exemplo, 42',date:day,start,duration:60,type:'convencional',
+        planned_volume:planned,gravel:'1+0',resistance:'30 MPa',piece:'Laje',seller_id:seller.data.id
+      }});
+      if(delivered!==null)await ok('/appointments/'+result.data.id,{cookie,unit,method:'PATCH',body:{delivered_volume:delivered,status,reason:'Cancelamento de teste'}});
+    }
+    await booking('cascavel',cascavel,'Concreto Cascavel','07:00',30,20);
+    await booking('cascavel',cascavel,'Concreto cancelado','10:00',40,5,'cancelado');
+    await booking('toledo',toledo,'Concreto Toledo','07:00',60,null);
+    await booking('toledo',toledo,'Concreto entregue','10:00',10,15,'concluido');
+    await ok('/production',{cookie,unit:'cascavel',method:'PATCH',body:{month,volume:100}});
+    await ok('/production',{cookie,unit:'toledo',method:'PATCH',body:{month,volume:200}});
+    await ok('/fleet',{cookie,unit:'cascavel',method:'PATCH',body:{date:day,trucks:3}});
+    await ok('/fleet',{cookie,unit:'toledo',method:'PATCH',body:{date:day,trucks:5}});
+
+    const {production,fleet}=(await ok(monthly+'&units=cascavel,toledo',{cookie,unit:'guaira'})).data;
+    assert.deepEqual(production.units.map(unit=>unit.id),['cascavel','toledo']);
+    assert.equal(production.target,300);
+    assert.equal(production.programmed,100);
+    assert.equal(production.delivered,40);
+    assert.equal(production.works,3);
+    assert.equal(production.missing,1);
+    assert.equal(production.days_remaining,9);
+    assert.equal(production.required_programming_daily,200/9);
+    assert.equal(production.required_delivery_daily,260/9);
+    assert.equal(production.daily.find(row=>row.date===day).informed,3);
+    assert.equal(fleet.days.find(row=>row.date===day).trucks,8);
+    assert.deepEqual(production.sellers.map(row=>[row.name,row.unit_id]),[['Vendedor Teste','toledo'],['Vendedor Teste','cascavel']]);
+
+    const byDefault=(await ok(monthly,{cookie,unit:'toledo'})).data;
+    assert.deepEqual(byDefault.production.units.map(unit=>unit.id),['toledo']);
+    assert.equal(byDefault.production.target,200);
+    assert.equal(byDefault.production.programmed,70);
+    const all=(await ok(monthly+'&units=all',{cookie})).data.production;
+    assert.deepEqual(all.units.map(unit=>unit.id),cities);
+    assert.equal(all.programmed,100);
+    assert.equal(all.target,null);
+    assert.equal(all.partial_target,300);
+    assert.equal(all.required_delivery_daily,null);
+    assert.deepEqual(all.units_without_target.map(unit=>unit.id),cities.slice(2));
+    assert.equal((await server.request(monthly+'&units=toledo,toledo',{cookie})).status,400);
+    assert.equal((await server.request(monthly+'&units=all,toledo',{cookie})).status,400);
+
+    const summary=(await ok('/production/units?month='+month,{cookie})).data.units;
+    assert.deepEqual(summary.map(unit=>unit.id),cities);
+    assert.deepEqual(summary.slice(0,2).map(({target,programmed,delivered})=>({target,programmed,delivered})),[
+      {target:100,programmed:30,delivered:25},
+      {target:200,programmed:70,delivered:15}
+    ]);
+    assert.equal(summary[2].target,null);
+    const seller=await ok('/login',{method:'POST',body:{username:'vendedor.toledo',password}});
+    const session=await ok('/change-password',{cookie:seller.cookie,method:'POST',body:{currentPassword:password,newPassword:personalPassword}});
+    assert.equal((await server.request(monthly+'&units=all',{cookie:session.cookie})).status,403);
+    assert.equal((await server.request('/production/units?month='+month,{cookie:session.cookie})).status,403);
+  } finally {
+    await server.stop();
+    await rm(dir,{recursive:true,force:true});
+  }
+});

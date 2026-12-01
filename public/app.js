@@ -150,6 +150,12 @@ function unitSaveMessage(message, unitId) {
   const locationLabel=state.units?.find(unit=>unit.id===unitId)?.label;
   return locationLabel && unitId!==state.unitId ? `${message} em ${locationLabel}.` : `${message}.`;
 }
+function unitRequestOptions(unitId) {
+  return unitId && unitId!==state.unitId ? {headers:{'X-ConcretLog-Unit':unitId}} : undefined;
+}
+function managementGoalUnit() {
+  return state.units?.find(unit=>unit.id===state.managementGoalUnit)?.id ?? state.unitId;
+}
 function api(path, options = {}) {
   const method=(options.method||'GET').toUpperCase();
   if(method!=='GET'){apiRequests.clear();return requestApi(path,options);}
@@ -194,7 +200,7 @@ document.addEventListener('keydown',event=>{if(event.key==='Escape')$$('.month-d
 const footer = (submit = 'Salvar') => `<div class="form-error" role="alert"></div><div class="modal-footer"><button type="button" data-cancel>Cancelar</button><button type="submit" class="primary">${esc(submit)}</button></div>`;
 function authScreen(setup, register=false) {
   stopPresence();
-  modal.close();modal.replaceChildren();state.appointments=[];state.requests=[];state.maintenances=[];state.report=[];state.users=[];state.audit=[];state.changes=[];state.customers=[];state.fleet=null;state.production=null;state.goalMonth='';state.productionReport=null;state.productionFleet=null;state.management=null;seen=new Map();
+  modal.close();modal.replaceChildren();state.appointments=[];state.requests=[];state.maintenances=[];state.report=[];state.users=[];state.audit=[];state.changes=[];state.customers=[];state.fleet=null;state.production=null;state.goalMonth='';state.productionReport=null;state.productionFleet=null;state.management=null;state.managementGoalUnit=undefined;delete state.productionFilters.units;seen=new Map();
   app.innerHTML = `<main class="auth auth--${setup?'setup':register?'register':'login'}"><section class="auth-brand"><div class="auth-visual-label">SISTEMA INTEGRADO DE PROGRAMAÇÃO</div><div class="auth-message"><div class="eyebrow">TECNOLOGIA QUE MOVE O CONCRETO</div><h1>Sua operação.<br>Em movimento.</h1><p>Uma visão completa da programação, das bombas e das entregas. Toda a operação, no mesmo lugar.</p></div><div class="auth-footer">CONCRETLOG · PROGRAMAÇÃO E LOGÍSTICA</div></section><section class="auth-form-area"><form class="auth-form" id="auth-form"><img class="auth-concretlog-logo" src="/concretlog-logo.png" alt="ConcretLog — Tecnologia que move o concreto"><div class="auth-unit">${icon('pin')} ${state.unitOptions?.length?'Unidades no Paraná':'Unidade Cascavel · Paraná'}</div><h2>${setup?'Vamos começar':register?'Solicite seu acesso':'Bem-vindo ao ConcretLog'}</h2><p>${setup?'Cadastre sua conta de Programador para configurar a filial e os acessos da equipe.':register?'Seu acesso e perfil dependerão da aprovação do Programador.':'Entre com seu usuário para acessar a central de programação.'}</p>${setup||register?'<label>Nome completo<input name="name" autocomplete="name" required maxlength="200" placeholder="Nome completo"></label>':''}<label class="auth-login-field"><span class="auth-field-label">Nome de usuário</span><span class="auth-field-icon">${icon('users')}</span><input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required minlength="3" maxlength="32" pattern="(?:[A-Za-z0-9_.]|-){3,32}" placeholder="${setup||register?'Ex.: joao.silva':'Usuário'}"></label><label class="auth-login-field"><span class="auth-field-label">Senha</span><span class="auth-field-icon">${icon('lock')}</span><input name="password" type="password" autocomplete="${setup||register?'new-password':'current-password'}" minlength="8" maxlength="128" required placeholder="${setup||register?'Pelo menos 8 caracteres':'Sua senha'}"></label>${register?unitField(state.unitOptions,new URLSearchParams(location.search).get('unidade')):''}${setup?'<label>Código de configuração da hospedagem<input name="setupToken" type="password" autocomplete="off" placeholder="Opcional apenas no desenvolvimento local"></label>':''}<div class="form-error" role="alert"></div><button type="submit" class="primary" ${!setup&&!register?'aria-label="Entrar na central"':''}>${setup?'Criar conta e configurar':register?'Solicitar cadastro':'Entrar'} ${setup||register?icon('right'):''}</button>${!setup&&!register?'<button type="button" id="recover-access">Esqueceu sua senha?</button>':''}${!setup?`<button type="button" id="switch-auth">${register?'Já tenho acesso — entrar':'Solicitar meu cadastro'}</button>`:''}<div class="auth-footnote">Acesso individual · Contas sujeitas à aprovação.<br>Tecnologia que move o concreto.</div></form></section></main>`;
   if($('#switch-auth'))$('#switch-auth').onclick=()=>authScreen(false,!register);
   if($('#recover-access'))$('#recover-access').onclick=()=>dialog('Recuperar acesso','Redefinição de senha',`<p class="hint">Solicite ao Programador responsável pelo sistema uma nova senha temporária. Depois de entrar, você poderá cadastrar uma nova senha pessoal.</p><div class="modal-footer"><button type="button" data-cancel>Entendi</button></div>`);
@@ -310,11 +316,27 @@ async function load(options={}) {
   fetchState('report',`/report?from=${from}&to=${to}&seller=${encodeURIComponent(page==='next'?'':state.seller)}&type=${encodeURIComponent(page==='next'?'':state.type)}&status=${encodeURIComponent(page==='next'?'':state.status)}`);
   if(page==='next')fetchState('loadingEquipmentMaintenance','/equipment-maintenance/calendar?'+new URLSearchParams({from:selected,to:selected}));
  }
- if(page==='production'&&isManager()){const [from,to]=monthRange(state.productionFilters.month+'-01');fetchState('productionReport','/production?'+new URLSearchParams(state.productionFilters));fetchState('productionFleet',`/fleet?from=${from}&to=${to}`);}
+ if(page==='production'&&isManager()){
+  const filters=new URLSearchParams(state.productionFilters);
+  if(state.units?.length>1){
+   tasks.push(api('/production/report?'+filters).then(({production,fleet})=>{patch.productionReport=production;patch.productionFleet=fleet;}));
+  }else{
+   const [from,to]=monthRange(state.productionFilters.month+'-01');
+   fetchState('productionReport','/production?'+filters);
+   fetchState('productionFleet',`/fleet?from=${from}&to=${to}`);
+  }
+ }
  if(page==='management'&&canManageProduction()){
   fetchState('shiftRegistries','/shifts/registries');
-  const d=state.managementDate;
-  tasks.push(Promise.all([api(`/fleet?from=${d}&to=${d}`),api('/production?month='+state.managementMonth),api(`/maintenance?from=${d}&to=${d}`),api('/production/goals?period='+(state.goalHistoryPeriod||'past'))]).then(([fleet,production,maintenance,goals])=>{patch.management={fleet,production,goals};patch.maintenances=maintenance;}));
+  const d=state.managementDate,month=state.managementMonth,goalUnit=managementGoalUnit(),goalOptions=unitRequestOptions(goalUnit);
+  const overview=state.units?.length>1?api('/production/units?month='+month).catch(error=>({month,error:error.message})):null;
+  tasks.push(Promise.all([
+   api(`/fleet?from=${d}&to=${d}`),
+   api('/production?month='+month,goalOptions),
+   api(`/maintenance?from=${d}&to=${d}`),
+   api('/production/goals?period='+(state.goalHistoryPeriod||'past'),goalOptions),
+   overview
+  ]).then(([fleet,production,maintenance,goals,unitOverview])=>{patch.management={fleet,production,goals,goalUnit,unitOverview};patch.maintenances=maintenance;}));
  }
  if(page==='changes')fetchState('changes','/changes?'+new URLSearchParams(state.changeFilters));
  if(page==='contracts'&&isManager())fetchState('contracts','/contracts?status='+(state.contractStatus||'ativo'));
@@ -476,9 +498,10 @@ function bindPage() {
   $$('[data-goals-period]').forEach(button=>button.onclick=async()=>{state.goalHistoryPeriod=button.dataset.goalsPeriod;await refresh();});
   $$('[data-goal-month]').forEach(button=>button.onclick=async()=>{state.managementMonth=button.dataset.goalMonth;await refresh();});
   if($('#management-goal-month'))$('#management-goal-month').onchange=async e=>{if(e.target.value){state.managementMonth=e.target.value;await refresh();}};
+  if($('#management-goal-unit'))$('#management-goal-unit').onchange=async e=>{state.managementGoalUnit=e.target.value;await refresh();};
   if($('#management-adjust-fleet'))$('#management-adjust-fleet').onclick=cbForm;
-  if($('#management-adjust-goal'))$('#management-adjust-goal').onclick=()=>goalForm(state.management.production);
-  if($('#production-filters'))$('#production-filters').onsubmit=async e=>{e.preventDefault();state.productionFilters=Object.fromEntries(new FormData(e.target));await refresh();};
+  if($('#management-adjust-goal'))$('#management-adjust-goal').onclick=()=>goalForm(state.management.production,state.management.goalUnit);
+  if($('#production-filters'))bindProductionFilters($('#production-filters'));
   if($('#adjust-fleet'))$('#adjust-fleet').onclick=()=>fleetForm();
   if($('#edit-goal'))$('#edit-goal').onclick=()=>goalForm(state.page==='production'?state.productionReport:state.production);
   if($('#production-month'))$('#production-month').onchange=async e=>{if(e.target.value){state.goalMonth=e.target.value;await refresh();}};
@@ -823,8 +846,59 @@ function metricRing(key,{label,value,unit,percent,detail,tone,reference=false,de
   const role=known&&!reference?`role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-valuetext="${esc(accessible)}"`:'role="img"';
   return `<article class="ring-metric ring-${tone}" data-metric="${key}" data-percent="${known?Number(percent):''}"><div class="ring-label">${esc(label)}</div><div class="metric-ring" ${role} aria-label="${esc(accessible)}"><svg viewBox="0 0 88 88" aria-hidden="true"><circle class="metric-track" cx="44" cy="44" r="36"/>${progress>0?`<circle class="metric-arc" cx="44" cy="44" r="36" pathLength="100" stroke-dasharray="${progress} ${100-progress}" transform="rotate(-90 44 44)"/>`:''}</svg><div class="ring-value"><strong class="ring-main-value ${String(value).length>7?'ring-long-value':''}">${esc(value)}</strong><span>${esc(unit)}</span></div></div><small class="ring-detail">${esc(detail)}</small></article>`;
 }
-function goalForm(p=state.production){
-  dialog('Meta mensal de volume','Gerente e Programador · '+unitLabel('Cascavel – PR'),`<form><div class="form-grid"><label>Mês<input name="month" type="month" value="${p.month}" required></label><label>Meta de volume (m³)<input name="volume" type="number" title="Use múltiplos de 0,5 m³" min="0.5" max="100000000" step="0.5" value="${p.target??''}" placeholder="Ex.: 10000" required></label></div><div class="hint">${icon('info')} A meta vale somente para o mês escolhido. O volume programado é calculado pelas agendas confirmadas e concluídas; não é digitado manualmente.</div>${footer('Salvar meta mensal')}</form>`,async data=>{await api('/production',{method:'PATCH',body:JSON.stringify(data)});state.goalMonth=data.month;if(state.page==='production')state.productionFilters.month=data.month;if(state.page==='management')state.managementMonth=data.month;modal.close();toast('Meta mensal salva.');await refresh();});
+function goalForm(p=state.production,unitId=state.unitId){
+  const units=state.units?.length>1?state.units:null;
+  if(units&&p.units?.length&&!p.units.some(unit=>unit.id===unitId))unitId=p.units[0].id;
+  const known=!units||!p.units?.length||p.units.length===1;
+  let loaded=known?{month:p.month,unitId}:null;
+  dialog('Meta mensal de volume',units?'Gerente e Programador':'Gerente e Programador · '+unitLabel('Cascavel – PR'),
+    `<form class="production-goal-form"><div class="form-grid">
+      ${unitField(units,unitId)}
+      <label>Mês<input name="month" type="month" value="${esc(p.month)}" required></label>
+      <label>Meta de volume (m³)<input name="volume" type="number" aria-label="Meta de volume (m³)" min="0.5" max="100000000" step="0.5" value="${known?p.target??'':''}" placeholder="Ex.: 10000" required></label>
+    </div>${units?'<div class="muted goal-load-status" role="status"></div>':''}
+    <div class="hint">${icon('info')} A meta vale para ${units?'a filial e o mês escolhidos':'o mês escolhido'}. Informe o volume em múltiplos de 0,5 m³.</div>${footer('Salvar meta mensal')}</form>`,
+    async (data,form)=>{
+      if(units&&(loaded?.month!==data.month||loaded?.unitId!==data.unitId))throw Error('Aguarde a consulta da meta desta filial.');
+      const fields=$$('select,input',form);
+      for(const field of fields)field.disabled=true;
+      try{
+        await writeInUnit('/production',data,'PATCH');
+        if(!units||data.unitId===state.unitId)state.goalMonth=data.month;
+        if(state.page==='production')state.productionFilters.month=data.month;
+        if(state.page==='management'){state.managementMonth=data.month;state.managementGoalUnit=data.unitId;}
+        modal.close();toast(unitSaveMessage('Meta mensal salva',data.unitId));await refresh();
+      }finally{for(const field of fields)field.disabled=false;}
+    });
+  if(!units)return;
+  const form=$('.production-goal-form',modal),branch=form.elements.unitId,month=form.elements.month,volume=form.elements.volume;
+  const submit=$('[type=submit]',form),status=$('.goal-load-status',form);
+  let request;
+  const loadGoal=async()=>{
+    request?.abort();
+    const controller=new AbortController();
+    request=controller;
+    loaded=null;
+    volume.value='';
+    volume.disabled=submit.disabled=true;
+    const selection={month:month.value,unitId:branch.value};
+    const error=$('.form-error',form);error.textContent='';error.classList.remove('visible');
+    if(!selection.month||!selection.unitId){status.textContent='Selecione a filial e o mês.';return;}
+    status.textContent='Consultando a meta…';
+    try{
+      const result=await api('/production?month='+encodeURIComponent(selection.month),{...unitRequestOptions(selection.unitId),signal:controller.signal});
+      if(request!==controller||!form.isConnected)return;
+      loaded=selection;
+      volume.value=result.target??'';
+      volume.disabled=submit.disabled=false;
+      status.textContent='';
+    }catch(error){
+      if(request===controller&&form.isConnected&&error.name!=='AbortError'){status.textContent='';formError(form,error.message);}
+    }
+  };
+  branch.onchange=month.onchange=loadGoal;
+  modal.addEventListener('close',()=>request?.abort(),{once:true});
+  if(!known)loadGoal();
 }
 function fleetForm(data=state.fleet,selectedDate=state.date){
   const current=data?.days.find(d=>d.date===selectedDate)||data?.days[0];
@@ -835,18 +909,76 @@ function fleetForm(data=state.fleet,selectedDate=state.date){
   day.onchange=async()=>{if(!day.value)return;const expected=day.value;try{const result=await api(`/fleet?from=${day.value}&to=${day.value}`);if(form.isConnected&&day.value===expected)trucks.value=result.days[0].trucks;}catch(error){formError(form,error.message);}};
 }
 
-function reportHeader(title,period){
-  return `<header class="report-document-header"><div class="report-brand-banner"><img class="report-official-logo" src="/logo-concresuper.png" alt="Concresuper — Super tecnologia em concreto"><img class="report-platform-logo" src="/concretlog-logo.png" alt="ConcretLog — Tecnologia que move o concreto"></div><div class="report-document-title"><h2>${esc(title)}</h2><strong>${esc(unitLabel())}</strong></div><div class="report-document-period">${esc(period)}</div></header>`;
+function reportHeader(title,period,location=unitLabel(),multi=false){
+  return `<header class="report-document-header"><div class="report-brand-banner"><img class="report-official-logo" src="/logo-concresuper.png" alt="Concresuper — Super tecnologia em concreto"><img class="report-platform-logo" src="/concretlog-logo.png" alt="ConcretLog — Tecnologia que move o concreto"></div><div class="report-document-title${multi?' report-document-title-multi':''}"><h2>${esc(title)}</h2><strong>${esc(location)}</strong></div><div class="report-document-period">${esc(period)}</div></header>`;
+}
+function productionReportScope(report) {
+  return report.units?.length?report.units.map(unit=>unit.label).join(' · '):unitLabel();
+}
+function productionReportFileScope(report) {
+  return report.units?.length===state.units?.length&&report.units?.length>1?'todas-as-filiais':report.units?.map(unit=>unit.id).join('-')||unitFileKey();
+}
+function productionUnitSelectionLabel(selected,units) {
+  if(selected.length===units.length)return 'Todas as filiais';
+  if(selected.length===1)return units.find(unit=>unit.id===selected[0])?.label||'1 filial';
+  return selected.length?selected.length+' filiais selecionadas':'Selecione as filiais';
+}
+function productionUnitFilter(report) {
+  if(!report.units?.length||state.units?.length<2)return '';
+  const selected=report.units.map(unit=>unit.id);
+  return `<div class="production-unit-field"><span id="production-unit-label">Filiais</span>
+    <details class="production-unit-filter"><summary aria-labelledby="production-unit-label production-unit-selection">
+      <span id="production-unit-selection">${esc(productionUnitSelectionLabel(selected,state.units))}</span>${icon('right')}
+    </summary><fieldset class="production-unit-options" aria-label="Filiais do relatório">
+      <label class="production-unit-all"><input type="checkbox" data-all-production-units${selected.length===state.units.length?' checked':''}>Todas as filiais</label>
+      ${state.units.map(unit=>`<label><input type="checkbox" name="reportUnit" value="${esc(unit.id)}"${selected.includes(unit.id)?' checked':''}>${esc(unit.label)}</label>`).join('')}
+    </fieldset></details></div>`;
+}
+document.addEventListener('pointerdown',event=>{
+  const picker=$('.production-unit-filter[open]');
+  if(picker&&!picker.contains(event.target))picker.open=false;
+});
+function bindProductionFilters(form) {
+  const picker=$('.production-unit-filter',form);
+  if(picker){
+    const all=$('[data-all-production-units]',picker),choices=$$('input[name=reportUnit]',picker),summary=$('summary',picker);
+    const update=()=>{
+      const selected=choices.filter(choice=>choice.checked).map(choice=>choice.value);
+      all.checked=selected.length===choices.length;
+      all.indeterminate=selected.length>0&&!all.checked;
+      $('#production-unit-selection',picker).textContent=productionUnitSelectionLabel(selected,state.units);
+    };
+    all.onchange=()=>{for(const choice of choices)choice.checked=all.checked;update();};
+    for(const choice of choices)choice.onchange=update;
+    picker.onkeydown=event=>{if(event.key==='Escape'&&picker.open){event.preventDefault();picker.open=false;summary.focus();}};
+    update();
+  }
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const data=new FormData(form);
+    const filters={month:data.get('month'),reference:data.get('reference'),basis:data.get('basis')};
+    if(picker){
+      const selected=data.getAll('reportUnit');
+      if(!selected.length){picker.open=true;$('summary',picker).focus();toast('Selecione pelo menos uma filial.',true);return;}
+      filters.units=selected.length===state.units.length?'all':selected.join(',');
+    }
+    state.productionFilters=filters;
+    await refresh();
+  };
 }
 function productionReportPage(){
   const p=state.productionReport;if(!p)return '<div class="empty">Carregando produção…</div>';
   const f=state.productionFilters,fleet=new Map((state.productionFleet?.days||[]).map(d=>[d.date,d.trucks]));
-  const unit=daysName(p.basis),daily=p.daily;
-  return reportTabs('production')+heading('Produção e metas','Programado, entregue informado e o volume diário necessário para alcançar a meta.',`<button id="export">${icon('export')} Exportar CSV</button><button id="print">Imprimir / salvar PDF</button>${canManageProduction()?`<button class="primary" id="edit-goal">${p.target?'Alterar meta':'Definir meta'}</button>`:''}`)+reportHeader('Relatório de produção e meta mensal',fmt(p.month+'-01',{month:'long',year:'numeric'}))+`<div class="panel"><form class="filters" id="production-filters"><label>Mês do relatório<input type="month" name="month" value="${f.month}" required></label><label>Data de referência<input type="date" name="reference" value="${f.reference}" required></label><label>Dias para a projeção<select name="basis">${[['mon_sat','Segunda a sábado'],['mon_fri','Segunda a sexta'],['all','Todos os dias']].map(([v,l])=>`<option value="${v}" ${f.basis===v?'selected':''}>${l}</option>`).join('')}</select></label><button type="submit" class="primary">Atualizar projeção</button></form><div class="panel-header"><h2>Meta mensal: ${p.target?num(p.target)+' m³':'não definida'}</h2><small>Referência: ${fmt(p.reference)} · ${p.days_remaining} dias restantes · ${unit}</small></div></div><div class="stats production-report-stats">${stat('Volume programado',num(p.programmed),'m³',p.target?num(p.percent)+'% da meta':'Sem meta definida','calendar')}${stat('Entregue informado',num(p.delivered),'m³',p.target?num(p.delivery_percent)+'% da meta':'Preencha os volumes efetivos','cube')}${stat('Falta programar',p.remaining===null?'—':num(p.remaining),'m³',p.target?num(p.remaining_percent)+'% da meta':'Defina a meta mensal','request')}${stat('Falta entregar',p.delivery_remaining===null?'—':num(p.delivery_remaining),'m³',p.target?num(p.delivery_remaining_percent)+'% da meta · com base no informado':'Defina a meta mensal','truck')}</div><div class="projection-grid"><section class="panel projection-card"><div class="eyebrow">RITMO NECESSÁRIO DE ENTREGAS</div><strong>${p.required_delivery_daily===null?'—':num(p.required_delivery_daily)} <span>m³/dia</span></strong><p>${projectionMessage(p,p.required_delivery_daily,'entregar')}</p></section><section class="panel projection-card"><div class="eyebrow">RITMO NECESSÁRIO DE NOVAS PROGRAMAÇÕES</div><strong>${p.required_programming_daily===null?'—':num(p.required_programming_daily)} <span>m³/dia</span></strong><p>${projectionMessage(p,p.required_programming_daily,'programar')}</p></section></div><div class="notice">A projeção considera ${unit.toLowerCase()} a partir de ${fmt(p.reference)} (inclusive), até o fim do mês. Feriados e paralisações não são descontados. Volumes já entregues permanecem na produção mesmo quando a obra é cancelada. Os volumes refletem os registros atuais e a data agendada da obra; a data de referência ajusta a contagem de dias, não reconstrói um histórico de entregas.</div>${p.missing?`<div class="notice warning">${p.missing} obra(s) sem volume entregue informado. Atualize esses registros para melhorar a projeção; o cálculo usa somente as entregas registradas.</div>`:''}<div class="analytics-grid"><section class="panel chart-wide"><div class="panel-header"><h2>Volume diário</h2><small>Por data programada · m³</small></div><div class="analytics-chart">${volumeBars(daily)}</div><div class="legend"><span><i></i> Programado</span><span><i class="blue"></i> Entregue informado</span></div></section><section class="panel chart-wide"><div class="panel-header"><h2>Avanço acumulado no mês</h2><small>Programado, entregue informado e meta mensal · m³</small></div><div class="analytics-chart">${cumulativeProduction(daily,p.target)}</div><div class="legend"><span><i></i> Programado</span><span><i class="blue"></i> Entregue informado</span><span><i class="yellow"></i> Meta mensal</span></div></section></div>${sellerVolumePanel(p.sellers||[])}<div class="panel"><div class="panel-header"><h2>Produção por dia e caminhão</h2><small>CB = caminhão betoneira disponível no dia</small></div><div class="table-wrap"><table><thead><tr><th>DATA</th><th>PROGRAMADO</th><th>ENTREGUE INFORMADO</th><th>CBs DISPONÍVEIS</th><th>PREVISTO / CB</th><th>ENTREGUE / CB</th><th>SEM VOLUME INFORMADO</th></tr></thead><tbody>${daily.map(d=>{const count=fleet.get(d.date)??17;return `<tr><td>${fmt(d.date)}<small>${fmt(d.date,{weekday:'short'})}</small></td><td>${num(d.programmed)} m³</td><td>${d.works&&!d.informed?'Não informado':num(d.delivered)+' m³'}</td><td>${count}</td><td>${count?num(d.programmed/count)+' m³':'—'}</td><td>${count&&d.informed>0?num(d.delivered/count)+' m³':'—'}</td><td>${d.missing}</td></tr>`;}).join('')}</tbody></table></div></div>`;
+  const unit=daysName(p.basis),daily=p.daily,multi=p.units?.length>1;
+  const missingUnits=multi?p.units_without_target||[]:[];
+  const targetLabel=p.target?num(p.target)+' m³':p.partial_target?num(p.partial_target)+' m³ (parcial)':'não definida';
+  const missingTargets=missingUnits.length&&p.partial_target?`<p class="production-goals-missing">Filiais sem meta: ${esc(missingUnits.map(unit=>unit.label).join(' · '))}</p>`:'';
+  const goalAction=multi?'Definir meta por filial':p.target?'Alterar meta':'Definir meta';
+  return reportTabs('production')+heading('Produção e metas','Programado, entregue informado e o volume diário necessário para alcançar a meta.',`<button id="export">${icon('export')} Exportar CSV</button><button id="print">Imprimir / salvar PDF</button>${canManageProduction()?`<button class="primary" id="edit-goal">${goalAction}</button>`:''}`)+reportHeader('Relatório de produção e meta mensal',fmt(p.month+'-01',{month:'long',year:'numeric'}),productionReportScope(p),multi)+`<div class="panel production-filter-panel"><form class="filters" id="production-filters"><label>Mês do relatório<input type="month" name="month" value="${f.month}" required></label><label>Data de referência<input type="date" name="reference" value="${f.reference}" required></label><label>Dias para a projeção<select name="basis">${[['mon_sat','Segunda a sábado'],['mon_fri','Segunda a sexta'],['all','Todos os dias']].map(([v,l])=>`<option value="${v}" ${f.basis===v?'selected':''}>${l}</option>`).join('')}</select></label>${productionUnitFilter(p)}<button type="submit" class="primary">Atualizar projeção</button></form><div class="panel-header"><div><h2>Meta mensal${multi?' consolidada':''}: ${targetLabel}</h2>${missingTargets}</div><small>Referência: ${fmt(p.reference)} · ${p.days_remaining} dias restantes · ${unit}</small></div></div><div class="stats production-report-stats">${stat('Volume programado',num(p.programmed),'m³',p.target?num(p.percent)+'% da meta':'Sem meta definida','calendar')}${stat('Entregue informado',num(p.delivered),'m³',p.target?num(p.delivery_percent)+'% da meta':'Preencha os volumes efetivos','cube')}${stat('Falta programar',p.remaining===null?'—':num(p.remaining),'m³',p.target?num(p.remaining_percent)+'% da meta':'Defina a meta mensal','request')}${stat('Falta entregar',p.delivery_remaining===null?'—':num(p.delivery_remaining),'m³',p.target?num(p.delivery_remaining_percent)+'% da meta · com base no informado':'Defina a meta mensal','truck')}</div><div class="projection-grid"><section class="panel projection-card"><div class="eyebrow">RITMO NECESSÁRIO DE ENTREGAS</div><strong>${p.required_delivery_daily===null?'—':num(p.required_delivery_daily)} <span>m³/dia</span></strong><p>${projectionMessage(p,p.required_delivery_daily,'entregar')}</p></section><section class="panel projection-card"><div class="eyebrow">RITMO NECESSÁRIO DE NOVAS PROGRAMAÇÕES</div><strong>${p.required_programming_daily===null?'—':num(p.required_programming_daily)} <span>m³/dia</span></strong><p>${projectionMessage(p,p.required_programming_daily,'programar')}</p></section></div><div class="notice">A projeção considera ${unit.toLowerCase()} a partir de ${fmt(p.reference)} (inclusive), até o fim do mês. Feriados e paralisações não são descontados. Volumes já entregues permanecem na produção mesmo quando a obra é cancelada. Os volumes refletem os registros atuais e a data agendada da obra; a data de referência ajusta a contagem de dias, não reconstrói um histórico de entregas.</div>${p.missing?`<div class="notice warning">${p.missing} obra(s) sem volume entregue informado. Atualize esses registros para melhorar a projeção; o cálculo usa somente as entregas registradas.</div>`:''}<div class="analytics-grid"><section class="panel chart-wide"><div class="panel-header"><h2>Volume diário</h2><small>Por data programada · m³</small></div><div class="analytics-chart">${volumeBars(daily)}</div><div class="legend"><span><i></i> Programado</span><span><i class="blue"></i> Entregue informado</span></div></section><section class="panel chart-wide"><div class="panel-header"><h2>Avanço acumulado no mês</h2><small>Programado, entregue informado e meta mensal · m³</small></div><div class="analytics-chart">${cumulativeProduction(daily,p.target)}</div><div class="legend"><span><i></i> Programado</span><span><i class="blue"></i> Entregue informado</span><span><i class="yellow"></i> Meta mensal</span></div></section></div>${sellerVolumePanel(p.sellers||[],multi)}<div class="panel"><div class="panel-header"><h2>Produção por dia e caminhão</h2><small>CB = caminhão betoneira disponível no dia</small></div><div class="table-wrap"><table><thead><tr><th>DATA</th><th>PROGRAMADO</th><th>ENTREGUE INFORMADO</th><th>CBs DISPONÍVEIS</th><th>PREVISTO / CB</th><th>ENTREGUE / CB</th><th>SEM VOLUME INFORMADO</th></tr></thead><tbody>${daily.map(d=>{const count=fleet.get(d.date)??(p.units?.length?0:17);return `<tr><td>${fmt(d.date)}<small>${fmt(d.date,{weekday:'short'})}</small></td><td>${num(d.programmed)} m³</td><td>${d.works&&!d.informed?'Não informado':num(d.delivered)+' m³'}</td><td>${count}</td><td>${count?num(d.programmed/count)+' m³':'—'}</td><td>${count&&d.informed>0?num(d.delivered/count)+' m³':'—'}</td><td>${d.missing}</td></tr>`;}).join('')}</tbody></table></div></div>`;
 }
 function daysName(basis){return {mon_sat:'Segunda a sábado',mon_fri:'Segunda a sexta',all:'Todos os dias'}[basis];}
 function projectionMessage(p,value,verb){
-  if(!p.target)return 'Defina a meta mensal para calcular a projeção.';
+  if(!p.target)return p.units?.length>1?'Defina a meta de cada filial selecionada para calcular a projeção.':'Defina a meta mensal para calcular a projeção.';
   if(value===0)return `A meta já foi alcançada pelo volume ${verb==='entregar'?'entregue informado':'programado'}.`;
   if(value===null)return 'Não há mais dias considerados disponíveis neste mês. O saldo continua indicado acima.';
   return `Média a ${verb} em cada um dos ${p.days_remaining} dias restantes para alcançar ${num(p.target)} m³.`;
@@ -865,18 +997,54 @@ function cumulativeProduction(days,target){
 function exportProduction(){
   const p=state.productionReport,fleet=new Map((state.productionFleet?.days||[]).map(d=>[d.date,d.trucks]));
   const value=n=>n===null?'Não calculado':String(n).replace('.',',');
+  const hasUnits=Boolean(p.units?.length);
+  const scope=productionReportScope(p);
   const header=['Seção','Referência','Meta m³','Programado m³','Entregue informado m³','Programado/meta %','Entregue/meta %','Falta programar m³','Falta entregar m³','Dias restantes','Programar m³/dia','Entregar m³/dia','CBs-dia disponíveis','Programado m³/CB','Entregue informado m³/CB','Obras sem volume entregue'];
   const rows=[['Resumo',p.month,value(p.target),value(p.programmed),value(p.delivered),value(p.percent),value(p.delivery_percent),value(p.remaining),value(p.delivery_remaining),p.days_remaining,value(p.required_programming_daily),value(p.required_delivery_daily),state.productionFleet.truck_days,'','',p.missing],['Projeção',`${fmt(p.reference)} · ${daysName(p.basis)}`,...Array(14).fill('')]];
-  for(const d of p.daily){const count=fleet.get(d.date)??17;rows.push(['Diário',fmt(d.date),'',value(d.programmed),d.works&&!d.informed?'Não informado':value(d.delivered),'','','','','','','',count,count?value(d.programmed/count):'Sem frota',count&&d.informed>0?value(d.delivered/count):'Não informado',d.missing]);}
-  for(const seller of p.sellers||[])rows.push(['Vendedor',seller.name,'',value(seller.programmed),seller.informed?value(seller.delivered):seller.missing?'Não informado':'0','','','','','','','','','','',seller.missing]);
-  downloadCsv('producao-e-metas-'+unitFileKey()+'-'+p.month+'.csv',header,rows);
+  if(hasUnits){
+    header.push('Filiais');
+    for(const row of rows)row.push(scope);
+    if(p.target===null&&p.partial_target!==null)rows.push(['Metas parciais','Filiais com meta',value(p.partial_target),...Array(13).fill(''),p.units.filter(unit=>!p.units_without_target.some(missing=>missing.id===unit.id)).map(unit=>unit.label).join(' · ')]);
+  }
+  for(const d of p.daily){
+    const count=fleet.get(d.date)??(hasUnits?0:17);
+    const row=['Diário',fmt(d.date),'',value(d.programmed),d.works&&!d.informed?'Não informado':value(d.delivered),'','','','','','','',count,count?value(d.programmed/count):'Sem frota',count&&d.informed>0?value(d.delivered/count):'Não informado',d.missing];
+    if(hasUnits)row.push(scope);
+    rows.push(row);
+  }
+  for(const seller of p.sellers||[]){
+    const row=['Vendedor',seller.name,'',value(seller.programmed),seller.informed?value(seller.delivered):seller.missing?'Não informado':'0','','','','','','','','','','',seller.missing];
+    if(hasUnits)row.push(seller.unit_label||scope);
+    rows.push(row);
+  }
+  downloadCsv('producao-e-metas-'+productionReportFileScope(p)+'-'+p.month+'.csv',header,rows);
 }
 
+function managementUnitSummary(overview) {
+  if(!overview)return '';
+  const month=fmt(overview.month+'-01',{month:'long',year:'numeric'});
+  if(!overview.units)return `<section class="management-unit-summary"><h2>Produção por filial</h2><p class="muted" role="status">${esc(overview.error||'Não foi possível consultar as filiais.')}</p></section>`;
+  const ring=(radius,value,series)=>`<circle class="unit-progress-track" cx="24" cy="24" r="${radius}"/>${value>0?`<circle class="unit-progress-arc ${series}" cx="24" cy="24" r="${radius}" pathLength="100" stroke-dasharray="${Math.min(value,100)} 100" transform="rotate(-90 24 24)"/>`:''}`;
+  return `<section class="management-unit-summary" aria-label="Produção por filial">
+    <div class="management-unit-summary-head"><h2>Produção por filial</h2><span>${esc(month)} · m³</span></div>
+    <div class="management-unit-grid">${overview.units.map(unit=>`<article class="management-unit-card">
+      <h3>${esc(unit.label.split(/\s+[·–-]\s+/)[0])}</h3>
+      <div class="management-unit-metrics">
+        <svg class="unit-progress-rings" viewBox="0 0 48 48" aria-hidden="true">${ring(19,unit.percent,'programmed')}${ring(12,unit.delivery_percent,'delivered')}</svg>
+        <dl class="management-unit-values">
+          <div><dt>Meta</dt><dd>${unit.target===null?'—':num(unit.target)}</dd></div>
+          <div><dt><i class="programmed"></i>Prog.</dt><dd>${num(unit.programmed)}</dd></div>
+          <div><dt><i class="delivered"></i>Entregue</dt><dd>${num(unit.delivered)}</dd></div>
+        </dl>
+      </div>
+    </article>`).join('')}</div>
+  </section>`;
+}
 function managementPage(){
   if(!canManageProduction())return '<div class="empty">Acesso reservado ao Gerente e Programador.</div>';
   const m=state.management;if(!m)return '<div class="empty">Carregando gerência…</div>';
   const fleet=m.fleet.days[0],p=m.production;
-  return heading('Gerência','Bombas, caminhões disponíveis e metas da unidade '+unitLabel('Cascavel – PR')+'.')+`<div class="notice">As alterações ficam registradas com usuário, data e hora. O Gerente e o Programador podem gerenciar esta área; o Controlador consulta os indicadores na agenda.</div><div class="management-grid"><section class="panel management-card"><div class="panel-header"><h2>Caminhões betoneira disponíveis</h2></div><div class="management-card-scroll" tabindex="0" role="region" aria-label="Caminhões betoneira e bombas"><div class="management-body"><label>Consultar frota da data<input type="date" id="management-fleet-date" value="${state.managementDate}"></label><div class="management-value">${fleet.trucks} <span>CBs disponíveis</span></div><p>${fleet.registry?'Contagem automática dos CBs ativos cadastrados.':'Quantidade anterior ao cadastro da frota.'} ${fleet.maintenance_trucks||0} em manutenção nesta data.${fleet.roster_applied?' Produção limitada aos '+fleet.scheduled_trucks+' CBs da escala salva.':''}</p><button class="primary" id="management-adjust-fleet">${icon('truck')} Cadastrar caminhão betoneira</button><small>Cadastre cada CB com número e placa. A disponibilidade desconta automaticamente as manutenções confirmadas.</small></div><section class="management-pumps"><div class="panel-header"><h2>Bombas cadastradas</h2><button class="soft" id="new-pump">${icon('plus')} Cadastrar bomba</button></div>${state.meta.pumps.map(p=>`<div class="list-row"><div><strong>${esc(p.name)}</strong><small>${esc(p.description||'Bombeamento de concreto')} · ${esc(p.plate||'Sem placa')} · ${p.active?'Ativa':'Inativa'}</small></div><div class="actions">${p.maintenance?`<button data-legacy-pump="${p.id}">Liberar bloqueio antigo</button>`:''}<button data-equipment-edit="bomba:${p.id}">Editar equipamento</button><button data-equipment-active="bomba:${p.id}">${p.active?'Inativar equipamento':'Ativar equipamento'}</button><span class="badge ${p.maintenance||state.maintenances.some(m=>m.pump_id===p.id)?'pendente':'concluido'}">${p.maintenance?'Bloqueio antigo':state.maintenances.some(m=>m.pump_id===p.id)?'Manutenção na data':'Sem bloqueio nesta data'}</span><button data-schedule-maintenance="${p.id}">Programar manutenção</button></div></div>`).join('')||'<div class="empty">Cadastre os códigos e descrições das bombas da filial.</div>'}</section>${managementCbs()}</div></section><section class="panel management-card"><div class="panel-header"><h2>Meta mensal de volume</h2></div><div class="management-card-scroll" tabindex="0" role="region" aria-label="Meta mensal e histórico"><div class="management-body"><label>Consultar mês da meta<input type="month" id="management-goal-month" value="${state.managementMonth}"></label><div class="management-value">${p.target?num(p.target):'Não definida'} <span>${p.target?'m³ de meta':''}</span></div><p>${num(p.programmed)} m³ programados${p.target?' · '+num(p.percent)+'% da meta':''}.</p><button class="primary" id="management-adjust-goal">${icon('chart')} ${p.target?'Alterar meta mensal':'Definir meta mensal'}</button><small>O volume programado e os percentuais são calculados automaticamente pelas agendas.</small></div>${goalHistoryTable()}</div></section></div>${shiftManagementSection()}`;
+  return heading('Gerência','Bombas, caminhões disponíveis e metas da unidade '+unitLabel('Cascavel – PR')+'.',managementUnitSummary(m.unitOverview))+`<div class="notice">As alterações ficam registradas com usuário, data e hora. O Gerente e o Programador podem gerenciar esta área; o Controlador consulta os indicadores na agenda.</div><div class="management-grid"><section class="panel management-card"><div class="panel-header"><h2>Caminhões betoneira disponíveis</h2></div><div class="management-card-scroll" tabindex="0" role="region" aria-label="Caminhões betoneira e bombas"><div class="management-body"><label>Consultar frota da data<input type="date" id="management-fleet-date" value="${state.managementDate}"></label><div class="management-value">${fleet.trucks} <span>CBs disponíveis</span></div><p>${fleet.registry?'Contagem automática dos CBs ativos cadastrados.':'Quantidade anterior ao cadastro da frota.'} ${fleet.maintenance_trucks||0} em manutenção nesta data.${fleet.roster_applied?' Produção limitada aos '+fleet.scheduled_trucks+' CBs da escala salva.':''}</p><button class="primary" id="management-adjust-fleet">${icon('truck')} Cadastrar caminhão betoneira</button><small>Cadastre cada CB com número e placa. A disponibilidade desconta automaticamente as manutenções confirmadas.</small></div><section class="management-pumps"><div class="panel-header"><h2>Bombas cadastradas</h2><button class="soft" id="new-pump">${icon('plus')} Cadastrar bomba</button></div>${state.meta.pumps.map(p=>`<div class="list-row"><div><strong>${esc(p.name)}</strong><small>${esc(p.description||'Bombeamento de concreto')} · ${esc(p.plate||'Sem placa')} · ${p.active?'Ativa':'Inativa'}</small></div><div class="actions">${p.maintenance?`<button data-legacy-pump="${p.id}">Liberar bloqueio antigo</button>`:''}<button data-equipment-edit="bomba:${p.id}">Editar equipamento</button><button data-equipment-active="bomba:${p.id}">${p.active?'Inativar equipamento':'Ativar equipamento'}</button><span class="badge ${p.maintenance||state.maintenances.some(m=>m.pump_id===p.id)?'pendente':'concluido'}">${p.maintenance?'Bloqueio antigo':state.maintenances.some(m=>m.pump_id===p.id)?'Manutenção na data':'Sem bloqueio nesta data'}</span><button data-schedule-maintenance="${p.id}">Programar manutenção</button></div></div>`).join('')||'<div class="empty">Cadastre os códigos e descrições das bombas da filial.</div>'}</section>${managementCbs()}</div></section><section class="panel management-card"><div class="panel-header"><h2>Meta mensal de volume</h2></div><div class="management-card-scroll" tabindex="0" role="region" aria-label="Meta mensal e histórico"><div class="management-body"><div class="management-goal-filters">${state.units?.length>1?`<label>Filial da meta<select id="management-goal-unit">${unitOptionsMarkup(state.units,m.goalUnit)}</select></label>`:''}<label>Consultar mês da meta<input type="month" id="management-goal-month" value="${state.managementMonth}"></label></div><div class="management-value">${p.target?num(p.target):'Não definida'} <span>${p.target?'m³ de meta':''}</span></div><p>${num(p.programmed)} m³ programados${p.target?' · '+num(p.percent)+'% da meta':''}.</p><button class="primary" id="management-adjust-goal">${icon('chart')} ${p.target?'Alterar meta mensal':'Definir meta mensal'}</button><small>O volume programado e os percentuais são calculados automaticamente pelas agendas.</small></div>${goalHistoryTable()}</div></section></div>${shiftManagementSection()}`;
 }
 
 function maintenanceOnDay(date,pumpId){
@@ -894,7 +1062,7 @@ function cancelMaintenance(id){
   dialog('Cancelar período de manutenção',m?m.pump_name+' · '+maintenanceTime(m):'O registro ficará preservado no histórico',`<form><label>Motivo do cancelamento *<textarea name="reason" required maxlength="1000"></textarea></label>${footer('Confirmar cancelamento do período')}</form>`,async data=>{await api('/maintenance/'+id,{method:'PATCH',body:JSON.stringify(data)});modal.close();toast('Período de manutenção cancelado.');await refresh();});
 }
 
-function sellerVolumePanel(sellers){
+function sellerVolumePanel(sellers,showUnit=false){
   const max=Math.max(1,...sellers.map(s=>Math.max(s.programmed,s.delivered))),charts=[];
   for(let offset=0;offset<sellers.length;offset+=8){
     const group=sellers.slice(offset,offset+8),width=1100,height=410,baseline=245,plotHeight=195,step=1000/group.length;
@@ -908,10 +1076,11 @@ function sellerVolumePanel(sellers){
       const words=s.name.split(/\s+/),lines=[''];
       for(const word of words){const last=lines.length-1;if((lines[last]+' '+word).trim().length>16&&lines[last])lines.push(word);else lines[last]=(lines[last]+' '+word).trim();}
       const shown=lines.slice(0,2);if(lines.length>2)shown[1]=shown[1].slice(0,14)+'…';
-      return `<g data-seller-column="${s.id}"><title>${esc(s.name)}: ${num(s.programmed)} m³ programados, ${num(s.delivered)} m³ entregues informados; ${s.missing} obras sem volume entregue</title><rect data-volume-series="programmed" x="${plannedX}" y="${plannedY}" width="${barWidth}" height="${plannedHeight}" rx="3" fill="#358362"/><text data-volume-label="programmed" x="${plannedX+barWidth/2}" y="${plannedLabelY}" text-anchor="middle" fill="#3b6b52" font-size="12">${num(s.programmed)}</text><rect data-volume-series="delivered" x="${actualX}" y="${actualY}" width="${barWidth}" height="${actualHeight}" rx="3" fill="#688abf"/><text data-volume-label="delivered" x="${actualX+barWidth/2}" y="${actualLabelY}" text-anchor="middle" fill="#607ba5" font-size="12">${s.informed?num(s.delivered):s.missing?'Não informado':'0'}</text><text x="${center}" y="277" text-anchor="middle" fill="#345744" font-size="12">${shown.map((line,j)=>`<tspan x="${center}" dy="${j?17:0}">${esc(line)}</tspan>`).join('')}</text>${sellerChartPhoto(s,center,shown.length===2?315:300,72,true)}</g>`;
+      const unitY=shown.length===2?315:298;
+      return `<g data-seller-column="${s.id}"${s.unit_id?` data-seller-unit="${esc(s.unit_id)}"`:''}><title>${esc(s.name)}${showUnit?` · ${esc(s.unit_label)}`:''}: ${num(s.programmed)} m³ programados, ${num(s.delivered)} m³ entregues informados; ${s.missing} obras sem volume entregue</title><rect data-volume-series="programmed" x="${plannedX}" y="${plannedY}" width="${barWidth}" height="${plannedHeight}" rx="3" fill="#358362"/><text data-volume-label="programmed" x="${plannedX+barWidth/2}" y="${plannedLabelY}" text-anchor="middle" fill="#3b6b52" font-size="12">${num(s.programmed)}</text><rect data-volume-series="delivered" x="${actualX}" y="${actualY}" width="${barWidth}" height="${actualHeight}" rx="3" fill="#688abf"/><text data-volume-label="delivered" x="${actualX+barWidth/2}" y="${actualLabelY}" text-anchor="middle" fill="#607ba5" font-size="12">${s.informed?num(s.delivered):s.missing?'Não informado':'0'}</text><text x="${center}" y="277" text-anchor="middle" fill="#345744" font-size="12">${shown.map((line,j)=>`<tspan x="${center}" dy="${j?17:0}">${esc(line)}</tspan>`).join('')}</text>${showUnit?`<text x="${center}" y="${unitY}" text-anchor="middle" fill="#607b70" font-size="11">${esc(s.unit_label)}</text>`:''}${sellerChartPhoto(s,center,showUnit?unitY+9:shown.length===2?315:300,72,true)}</g>`;
     }).join('')}</svg>`);
   }
-  return `<section class="panel seller-volume-panel"><div class="panel-header"><h2>Programado × entregue por vendedor</h2><small>Volumes do mês selecionado · m³</small></div><div class="analytics-chart">${charts.join('')||'<div class="empty">Nenhum vendedor ou volume registrado neste mês.</div>'}</div><div class="legend"><span><i></i> Programado</span><span><i class="blue"></i> Entregue informado</span></div><div class="table-wrap"><table><thead><tr><th>VENDEDOR</th><th>PROGRAMADO</th><th>ENTREGUE INFORMADO</th><th>ENTREGUE / PROGRAMADO</th><th>SEM VOLUME INFORMADO</th></tr></thead><tbody>${sellers.map(s=>`<tr><td>${sellerIdentity(s.id,s.name)}</td><td>${num(s.programmed)} m³</td><td>${s.informed?num(s.delivered)+' m³':s.missing?'Não informado':'0 m³'}</td><td>${s.programmed&&s.informed?num(s.delivered/s.programmed*100)+'%':'—'}</td><td>${s.missing}</td></tr>`).join('')||'<tr><td colspan="5"><div class="empty">Sem dados para este período.</div></td></tr>'}</tbody></table></div></section>`;
+  return `<section class="panel seller-volume-panel"><div class="panel-header"><h2>Programado × entregue por vendedor</h2><small>Volumes do mês selecionado · m³</small></div><div class="analytics-chart">${charts.join('')||'<div class="empty">Nenhum vendedor ou volume registrado neste mês.</div>'}</div><div class="legend"><span><i></i> Programado</span><span><i class="blue"></i> Entregue informado</span></div><div class="table-wrap"><table><thead><tr><th>VENDEDOR</th>${showUnit?'<th>FILIAL</th>':''}<th>PROGRAMADO</th><th>ENTREGUE INFORMADO</th><th>ENTREGUE / PROGRAMADO</th><th>SEM VOLUME INFORMADO</th></tr></thead><tbody>${sellers.map(s=>`<tr><td>${sellerIdentity(s.id,s.name,{unitId:s.unit_id,photoVersion:s.photo_version})}</td>${showUnit?`<td>${esc(s.unit_label)}</td>`:''}<td>${num(s.programmed)} m³</td><td>${s.informed?num(s.delivered)+' m³':s.missing?'Não informado':'0 m³'}</td><td>${s.programmed&&s.informed?num(s.delivered/s.programmed*100)+'%':'—'}</td><td>${s.missing}</td></tr>`).join('')||`<tr><td colspan="${showUnit?6:5}"><div class="empty">Sem dados para este período.</div></td></tr>`}</tbody></table></div></section>`;
 }
 
 async function confirmDeliveredVolume(id){
@@ -968,12 +1137,14 @@ async function openCommercialInformation(id){
   }catch(error){toast(error.message,true);}
 }
 
-function profileAvatar(id,name){
- const profile=state.meta?.profiles?.find(p=>p.id===Number(id));
- return profile?.version?`<img class="profile-avatar" src="/api/profile-photo/${profile.id}?v=${esc(profile.version)}${unitQuery()}" alt="Foto de ${esc(name||profile.name)}">`:`<span class="avatar profile-avatar" aria-hidden="true">${esc((name||'?').split(/\s+/).filter(Boolean).map(x=>x[0]).slice(0,2).join(''))}</span>`;
+function profileAvatar(id,name,{unitId,photoVersion}={}){
+ const profile=(!unitId||unitId===state.unitId)?state.meta?.profiles?.find(p=>p.id===Number(id)):null;
+ const version=photoVersion??profile?.version;
+ const scope=unitId?'&unit='+encodeURIComponent(unitId):unitQuery();
+ return id&&version?`<img class="profile-avatar" src="/api/profile-photo/${Number(id)}?v=${esc(version)}${scope}" alt="Foto de ${esc(name||profile?.name)}">`:`<span class="avatar profile-avatar" aria-hidden="true">${esc((name||'?').split(/\s+/).filter(Boolean).map(x=>x[0]).slice(0,2).join(''))}</span>`;
 }
 function bookingSellerIdentity(a){return a.seller_photo_version?`<span class="seller-identity"><img class="profile-avatar" src="/api/appointments/${a.id}/seller-photo?v=${esc(a.seller_photo_version)}${unitQuery()}" alt="Foto de ${esc(a.seller_name)}"><span>${esc(a.seller_name||'—')}</span></span>`:sellerIdentity(a.seller_id,a.seller_name);}
-function sellerIdentity(id,name){id ||= state.meta?.profiles?.find(p=>p.name===name)?.id;return `<span class="seller-identity">${profileAvatar(id,name)}<span>${esc(name||'—')}</span></span>`;}
+function sellerIdentity(id,name,options){id ||= state.meta?.profiles?.find(p=>p.name===name)?.id;return `<span class="seller-identity">${profileAvatar(id,name,options)}<span>${esc(name||'—')}</span></span>`;}
 function openProfilePhoto(user=state.user){
  const endpoint=user.id===state.user.id?'/profile/photo':'/users/'+user.id+'/photo';
  dialog('Foto de perfil',user.id===state.user.id?'Sua foto aparecerá ao lado do seu nome nos relatórios.':'Alterar a foto de '+user.name,`<form><div class="profile-photo-preview" id="photo-preview">${profileAvatar(user.id,user.name)}</div><label>Escolher foto<input id="profile-photo-file" type="file" accept="image/jpeg,image/png,image/webp"></label><p class="hint">A foto será ajustada automaticamente. Utilize uma imagem de até 10 MB.</p><div class="form-error" role="alert"></div><div class="form-footer"><button type="button" id="remove-photo">Remover foto</button><button type="submit" class="primary">Salvar foto</button></div></form>`,async()=>{
@@ -994,9 +1165,11 @@ function openProfilePhoto(user=state.user){
 }
 
 function sellerChartPhoto(s,x,y,size=36,shadow=false){
- const profile=state.meta?.profiles?.find(p=>p.id===s.id),clip='seller-photo-'+s.id,radius=size/2,cy=y+radius,filter='seller-photo-shadow-'+s.id;
+ const profile=(!s.unit_id||s.unit_id===state.unitId)?state.meta?.profiles?.find(p=>p.id===s.id):null;
+ const version=s.photo_version??profile?.version,scope=s.unit_id?'&unit='+encodeURIComponent(s.unit_id):unitQuery();
+ const key=esc(s.unit_id?s.unit_id+'-'+s.id:s.id),clip='seller-photo-'+key,radius=size/2,cy=y+radius,filter='seller-photo-shadow-'+key;
  const frame=shadow?`<defs><filter id="${filter}" x="-60%" y="-60%" width="220%" height="240%"><feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#173e31" flood-opacity="0.22"/></filter></defs><circle cx="${x}" cy="${cy}" r="${radius+2}" fill="white" stroke="white" stroke-width="2" filter="url(#${filter})"/>`:'';
- return frame+(profile?.version?`<defs><clipPath id="${clip}"><circle cx="${x}" cy="${cy}" r="${radius}"/></clipPath></defs><image data-seller-photo="${s.id}" href="/api/profile-photo/${s.id}?v=${esc(profile.version)}${unitQuery()}" x="${x-radius}" y="${y}" width="${size}" height="${size}" preserveAspectRatio="xMidYMid slice" clip-path="url(#${clip})"><title>Foto de ${esc(s.name)}</title></image>`:`<g aria-label="${esc(s.name)} sem foto"><circle cx="${x}" cy="${cy}" r="${radius}" fill="#e6eeea"/><text x="${x}" y="${cy+size/9}" text-anchor="middle" fill="#527466" font-size="${size/3}">${esc(s.name.split(/\s+/).map(n=>n[0]).slice(0,2).join(''))}</text></g>`);
+ return frame+(version?`<defs><clipPath id="${clip}"><circle cx="${x}" cy="${cy}" r="${radius}"/></clipPath></defs><image data-seller-photo="${s.id}" href="/api/profile-photo/${s.id}?v=${esc(version)}${scope}" x="${x-radius}" y="${y}" width="${size}" height="${size}" preserveAspectRatio="xMidYMid slice" clip-path="url(#${clip})"><title>Foto de ${esc(s.name)}</title></image>`:`<g aria-label="${esc(s.name)} sem foto"><circle cx="${x}" cy="${cy}" r="${radius}" fill="#e6eeea"/><text x="${x}" y="${cy+size/9}" text-anchor="middle" fill="#527466" font-size="${size/3}">${esc(s.name.split(/\s+/).map(n=>n[0]).slice(0,2).join(''))}</text></g>`);
 }
 
 function homePage(){
