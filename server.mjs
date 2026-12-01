@@ -31,7 +31,9 @@ import {readFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 const ROOT = dirname(fileURLToPath(import.meta.url));
-const roles = ['programador', 'gerente', 'controlador', 'vendedor', 'manutencao', 'engenharia', 'gerente_engenharia', 'gerente_concresuper', 'laboratorista', 'auxiliar_laboratorio'];
+const concresuperProduction = process.env.CONCRESUPER_PRODUCTION === 'true';
+const roles = ['programador', 'gerente', 'controlador', 'vendedor', 'manutencao', 'gerente_concresuper'];
+if (!concresuperProduction) roles.push('engenharia', 'gerente_engenharia', 'laboratorista', 'auxiliar_laboratorio');
 const productionManager=u=>['gerente','programador','gerente_concresuper'].includes(u.role);
 const manager = u => ['programador', 'gerente', 'controlador', 'gerente_concresuper'].includes(u.role);
 const safeUser = u => ({
@@ -40,7 +42,7 @@ const safeUser = u => ({
   username: u.username,
   role: u.role,
   status: u.status,
-  canTestInformationNotifications:isPresentationTarget(u),
+  canTestInformationNotifications:!concresuperProduction&&isPresentationTarget(u),
   mustChangePassword: Boolean(u.must_change)
 });
 const digest = t => createHash('sha256').update(t).digest('hex');
@@ -194,7 +196,9 @@ async function body(req, limit=32768) {
 }
 async function session(req) {
   const token = (req.headers.cookie || '').split(';').map(x => x.trim()).find(x => x.startsWith('session='))?.slice(8);
-  return token && await one('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>? AND u.active=1', digest(token), Date.now());
+  if (!token) return;
+  const user = await one('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>? AND u.active=1', digest(token), Date.now());
+  if (user && roles.includes(user.role)) return user;
 }
 async function login(res, u) {
   const token = randomBytes(32).toString('hex');
@@ -267,6 +271,9 @@ async function updateAppointment(u,id,b){
 function normalizeRequestedChanges(old,b){const full=fields({...old,...b},{allowLegacyGravel:true});if(b.gravel!==undefined&&b.gravel!==old.gravel)full.gravel=gravelValue(b.gravel);if(full.type==='bomba'&&(!Number.isSafeInteger(Number(b.pump_id??old.pump_id))||Number(b.pump_id??old.pump_id)<1))fail('Selecione uma bomba válida.');const status=b.status??old.status;if(!['confirmado','andamento','concluido','cancelado'].includes(status))fail('Situação inválida.');const override=b.cb_demand_override===undefined?old.cb_demand_override:b.cb_demand_override===null||b.cb_demand_override===''?null:number(b.cb_demand_override,'CBs necessários',0,1000);if(override!==null&&!Number.isInteger(override))fail('Informe CBs inteiros.');return {...full,status,cb_demand_override:override,pump_id:full.type==='convencional'?null:Number(b.pump_id??old.pump_id),delivered_volume:b.delivered_volume===undefined?old.delivered_volume:b.delivered_volume===null||b.delivered_volume===''?null:volumeValue(b.delivered_volume,'Volume entregue')};}
 async function api(req, res, url) {
   const path = url.pathname, method = req.method;
+  if (concresuperProduction && (path.startsWith('/api/laboratory') || path.startsWith('/api/technical-tickets') || path === '/api/presentation-seed')) {
+    fail('Recurso indisponível nesta implantação.', 404);
+  }
   if (!['GET', 'POST', 'PATCH'].includes(method)&&!(method==='DELETE'&&/^\/api\/laboratory\/moisture\/\d+$/.test(path))) fail('Método não permitido.', 405);
   if (method !== 'GET' && req.headers.origin) {
     const expected = process.env.APP_ORIGIN || `${process.env.VERCEL ? 'https' : 'http'}://${req.headers.host}`;
@@ -277,7 +284,8 @@ async function api(req, res, url) {
     return {
       user: u ? safeUser(u) : null,
       needsSetup: !await one('SELECT id FROM users LIMIT 1'),
-      branch: 'Cascavel – PR'
+      branch: 'Cascavel – PR',
+      ...(concresuperProduction && {concresuperProduction: true, availableRoles: roles})
     };
   }
   if (path === '/api/signup' && method === 'POST') {
@@ -320,6 +328,7 @@ async function api(req, res, url) {
     if (typeof b.password !== 'string' || b.password.length > 128) fail('Usuário ou senha incorretos.', 401);
     const valid = passwordValid(b.password, u?.password || ('0').repeat(32) + ':' + ('0').repeat(128));
     if (!u || !valid) fail('Usuário ou senha incorretos.', 401);
+    if (!roles.includes(u.role)) fail('Perfil indisponível nesta implantação.', 403);
     if (u.status !== 'aprovado') fail('Acesso pendente de aprovação ou bloqueado pelo Programador.', 403);
     return {
       user: await login(res, u)
@@ -359,13 +368,14 @@ async function api(req, res, url) {
   if(path==='/api/notification-summary'&&method==='GET'){
     const summary=(path,handler)=>handler({path,method,url,u,res,manager,body:()=>body(req)});
     const [ticketSummary,maintenanceSummary,appointmentChangeSummary]=await Promise.all([
-      ticketsAccess(u)?summary('/api/technical-tickets/summary',technicalTicketsApi):null,
+      !concresuperProduction&&ticketsAccess(u)?summary('/api/technical-tickets/summary',technicalTicketsApi):null,
       ['manutencao','gerente','programador','controlador','gerente_concresuper'].includes(u.role)?summary('/api/equipment-maintenance/summary',equipmentMaintenanceApi):null,
       manager(u)||u.role==='vendedor'?summary('/api/appointment-change-requests/summary',appointmentChangesApi):null
     ]);
     return {ticketSummary,maintenanceSummary,appointmentChangeSummary,bookingInformationSummary:await bookingInformationSummary(u)};
   }
   if(path==='/api/appointments/information-notification-test'&&method==='GET'){
+    if(concresuperProduction)fail('Recurso indisponível nesta implantação.',404);
     if(!isPresentationTarget(u))fail('Teste disponível somente para o Programador responsável.',403);
     const summary=await bookingInformationSummary({...u,role:'controlador'});
     return {rows:summary.rows.length?summary.rows:[{customer:'OBRA DE EXEMPLO',work_name:'Demonstração da notificação',date:summary.date,start:'13:30',seller_name:'Vendedor responsável',missing:['Código do cliente','Código do pedido','Item do pedido','Nome do contato','Telefone do contato','Slump'],demo:true}]};

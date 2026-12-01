@@ -1,6 +1,6 @@
 'use strict';
 const engineeringRole=()=>['engenharia','gerente_engenharia'].includes(state.user.role);
-const canTickets=()=>['vendedor','engenharia','gerente_engenharia','programador','gerente_concresuper'].includes(state.user.role);
+const canTickets=()=>!state.concresuperProduction&&['vendedor','engenharia','gerente_engenharia','programador','gerente_concresuper'].includes(state.user.role);
 const canAnswerTickets=()=>['engenharia','gerente_engenharia','programador','gerente_concresuper'].includes(state.user.role);
 const canTicketReports=()=>['gerente_engenharia','programador','gerente_concresuper'].includes(state.user.role);
 const ticketPendingCount=()=>state.ticketSummary?.pending??(state.technicalTickets||[]).filter(t=>t.status!=='atendido').length;

@@ -5,6 +5,8 @@ import {once} from 'node:events';
 import {mkdtempSync,rmSync,readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
+import {pathToFileURL} from 'node:url';
+import {createClient} from '@libsql/client';
 
 async function start(env={}) {
  const script="import http from 'node:http'; import handler from './api/index.mjs'; const s=http.createServer(handler);s.listen(0,'127.0.0.1',()=>console.log('READY:'+s.address().port));";
@@ -47,5 +49,46 @@ test('cadastro inicial protegido, cookie seguro e persistência após reiniciar'
   for(let i=0;i<20;i++)assert.equal((await send(server,'/api/signup',{name:''})).status,400);
   await server.stop();server=await start(config);
   assert.equal((await send(server,'/api/signup',{name:''})).status,429);
+ }finally{await server.stop();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('implantação da Concresuper começa vazia e desativa Laboratório, Chamados e dados de apresentação',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'concre-concresuper-'));
+ const dbPath=join(dir,'concresuper.sqlite');
+ const config={DB_PATH:dbPath,CONCRESUPER_PRODUCTION:'true',NODE_ENV:'production',ADMIN_SETUP_TOKEN:'codigo-apenas-de-teste-com-mais-de-32-caracteres'};
+ const server=await start(config);
+ try{
+  const session=await send(server,'/api/session');
+  assert.equal(session.status,200);
+  assert.equal(session.body.user,null);
+  assert.equal(session.body.needsSetup,true);
+  assert.equal(session.body.concresuperProduction,true);
+  assert.deepEqual(session.body.availableRoles,['programador','gerente','controlador','vendedor','manutencao','gerente_concresuper']);
+
+  const db=createClient({url:pathToFileURL(dbPath).href});
+  try{
+   for(const table of ['users','customers','active_contracts','pumps','maintenance_cbs','lab_drivers','shift_workers','appointments','requests']){
+    const result=await db.execute(`SELECT COUNT(*) AS total FROM ${table}`);
+    assert.equal(result.rows[0].total,0,table);
+   }
+  }finally{db.close();}
+
+  const account={name:'Lucas Wiebbelling Teste',username:'operacao.teste',password:'Senha-apenas-teste-2027!',setupToken:config.ADMIN_SETUP_TOKEN};
+  const firstUser=await send(server,'/api/bootstrap',account);
+  assert.equal(firstUser.status,200);
+  assert.equal(firstUser.body.user.canTestInformationNotifications,false);
+  const headers={Cookie:firstUser.cookie.split(';')[0]};
+  for(const path of ['/api/laboratory/meta','/api/laboratory/policy','/api/technical-tickets','/api/technical-tickets/summary','/api/appointments/information-notification-test']){
+   assert.equal((await send(server,path,null,headers)).status,404,path);
+  }
+  assert.equal((await send(server,'/api/presentation-seed',{campaign:'presentation-20261030-15'},headers)).status,404);
+  assert.equal((await send(server,'/api/users',{...account,username:'lab.teste',role:'laboratorista'},headers)).status,400);
+  const meta=await send(server,'/api/meta',null,headers);
+  assert.equal(meta.status,200);
+  assert.deepEqual(meta.body.pumps,[]);
+  const notifications=await send(server,'/api/notification-summary',null,headers);
+  assert.equal(notifications.status,200);
+  assert.equal(notifications.body.ticketSummary,null);
+  assert.equal((await send(server,'/api/report?from=2026-12-01&to=2026-12-01',null,headers)).status,200);
  }finally{await server.stop();rmSync(dir,{recursive:true,force:true});}
 });

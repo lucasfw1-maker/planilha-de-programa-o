@@ -16,16 +16,19 @@ Copie para as configurações seguras do novo projeto na Vercel:
 | --- | --- |
 | `TURSO_DATABASE_URL` | Endereço HTTPS ou libsql com TLS fornecido pelo novo banco |
 | `TURSO_AUTH_TOKEN` | Token de acesso de leitura/escrita ao novo banco; mantenha como segredo |
+| `CONCRESUPER_PRODUCTION` | Use `true` no projeto da Concresuper para desativar Laboratório, Chamados Técnico/Comercial e a carga de demonstração |
 | `ADMIN_SETUP_TOKEN` | Código inicial aleatório, exclusivo, com pelo menos 32 caracteres, para cadastrar o primeiro Programador |
 | `APP_ORIGIN` | Opcional: endereço HTTPS exato do novo site, sem barra no final; por padrão usa o hostname da requisição na Vercel |
 
 Cadastre as variáveis nos ambientes de implantação desejados. Não compartilhe produção com previews que possam receber testes de gravação: use um banco separado para preview/teste. Não envie tokens nem senhas pelo chat e não inclua seus valores no Git.
 
-A aplicação cria seu esquema de forma aditiva no banco indicado. Essa inicialização **não importa dados do outro sistema e não cria usuários automaticamente**. Na Vercel, a aplicação recusa iniciar com banco local ou conexão remota sem TLS, em vez de guardar dados em disco efêmero.
+A aplicação cria seu esquema e as configurações padrão no banco indicado. Crie o banco da Concresuper vazio, sem importar dados, clonar uma base ou restaurar um backup. Assim, contas, clientes, equipamentos, colaboradores e agendamentos começam sem registros. Os relatórios operacionais e suas logos vêm da aplicação. Na Vercel, a aplicação recusa iniciar com banco local ou conexão remota sem TLS, em vez de guardar dados em disco efêmero.
 
-## 3. Novo projeto na Vercel
+## 3. Projeto operacional na Vercel
 
-Na mesma conta da Vercel:
+Se o ConcretLog operacional já tem um projeto publicado, mantenha o projeto com raiz `.` e seu domínio. Preserve o banco anterior durante a transição. No projeto operacional, defina `TURSO_DATABASE_URL` e `TURSO_AUTH_TOKEN` para o novo banco vazio, `CONCRESUPER_PRODUCTION=true` e um novo `ADMIN_SETUP_TOKEN` no ambiente Production. Faça o redeploy e consulte `/api/session` antes de cadastrar o primeiro Programador. O resultado esperado é `needsSetup: true` com `user: null`.
+
+Para uma instalação sem projeto operacional existente, na mesma conta da Vercel:
 
 1. Escolha **Add New → Project** e importe `lucasfw1-maker/planilha-de-programa-o`.
 2. Use um nome próprio, por exemplo `concresuper-programacao`. Não selecione o projeto existente do sistema de obras.

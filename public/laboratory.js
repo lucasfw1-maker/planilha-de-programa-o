@@ -1,7 +1,7 @@
 'use strict';
 const labPages=['laboratory','labSpecimens','labDocuments','labDocument','labReports','labMoisture','labMoldingSheet','labTrials','labTrial','labTrialMaterials','labTrialReport'];
 const labOperator=()=>['laboratorista','auxiliar_laboratorio'].includes(state.user?.role);
-const canLab=()=>['laboratorista','auxiliar_laboratorio','engenharia','gerente_engenharia','gerente_concresuper','programador'].includes(state.user.role);
+const canLab=()=>!state.concresuperProduction&&['laboratorista','auxiliar_laboratorio','engenharia','gerente_engenharia','gerente_concresuper','programador'].includes(state.user.role);
 const canManageLab=()=>['gerente_engenharia','gerente_concresuper','programador'].includes(state.user.role);
 const labNum=(v,digits=2)=>v===null||v===undefined?'—':Number(v).toLocaleString('pt-BR',{maximumFractionDigits:digits});
 const labMonth=()=>({from:monthRange(today())[0],to:monthRange(today())[1]});
