@@ -25,13 +25,14 @@ import {estimateTrips,fleetRange} from './fleet.mjs';
 import {localDay} from './changes.mjs';
 import {saveCustomer,customerKey,customerName,customerAddresses,customerWorks} from './customers.mjs';
 import {changeKind,recordChange,searchName} from './changes.mjs';
-import {query, one, run, transaction, initialize} from './storage.mjs';
+import {query, one, run, transaction, initialize, withUnit} from './storage.mjs';
+import {DEFAULT_UNIT, unitById, canAccessAllUnits, concresuperProduction, concresuperMultiUnit} from './unit-scope.mjs';
+import {accountTable, sessionTable, photoTable, initializeUnitAccounts, syncUnitAccounts, unitSessionDetails} from './unit-accounts.mjs';
 import {randomBytes, scryptSync, timingSafeEqual, createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 const ROOT = dirname(fileURLToPath(import.meta.url));
-const concresuperProduction = process.env.CONCRESUPER_PRODUCTION === 'true';
 const roles = ['programador', 'gerente', 'controlador', 'vendedor', 'manutencao', 'gerente_concresuper'];
 if (!concresuperProduction) roles.push('engenharia', 'gerente_engenharia', 'laboratorista', 'auxiliar_laboratorio');
 const productionManager=u=>['gerente','programador','gerente_concresuper'].includes(u.role);
@@ -43,8 +44,32 @@ const safeUser = u => ({
   role: u.role,
   status: u.status,
   canTestInformationNotifications:!concresuperProduction&&isPresentationTarget(u),
-  mustChangePassword: Boolean(u.must_change)
+  mustChangePassword: Boolean(u.must_change),
+  ...(concresuperMultiUnit && {unitId:u.unit_id})
 });
+const presenceTable=concresuperMultiUnit?'unit_presence':'presence_clients';
+const unitLabel=id=>concresuperMultiUnit?unitById(id).label:'Cascavel – PR';
+const accountScope=fn=>concresuperMultiUnit?withUnit(DEFAULT_UNIT,fn):fn();
+function accountUnit(value, fallback=DEFAULT_UNIT){
+  const id=value??fallback;
+  if(concresuperMultiUnit&&!unitById(id))fail('Selecione uma unidade válida.');
+  return id;
+}
+function accountSession(u,requested){
+  return concresuperMultiUnit?unitSessionDetails(u,requested):{};
+}
+async function accountAudit(u,action,entity,id,detail,unit){
+  if(!concresuperMultiUnit)return audit(u,action,entity,id,detail);
+  return run('INSERT INTO unit_account_audit(user_id,unit_id,action,entity,entity_id,detail) VALUES(?,?,?,?,?,?)',u.id,unit,action,entity,id,JSON.stringify(detail));
+}
+async function accountPhoto(id){
+  return accountScope(()=>one(`SELECT image FROM ${photoTable} WHERE user_id=?`,id));
+}
+async function scopedPhotoVersions(ids){
+  if(!ids.length)return new Map();
+  const queryText=`SELECT user_id,version FROM ${photoTable} WHERE user_id IN (${ids.map(()=>'?').join(',')})`;
+  return new Map((await accountScope(()=>query(queryText,...ids))).map(row=>[row.user_id,row.version]));
+}
 const digest = t => createHash('sha256').update(t).digest('hex');
 function passwordHash(password) {
   const salt = randomBytes(16).toString('hex');
@@ -197,13 +222,13 @@ async function body(req, limit=32768) {
 async function session(req) {
   const token = (req.headers.cookie || '').split(';').map(x => x.trim()).find(x => x.startsWith('session='))?.slice(8);
   if (!token) return;
-  const user = await one('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>? AND u.active=1', digest(token), Date.now());
+  const user = await accountScope(()=>one(`SELECT u.* FROM ${sessionTable} s JOIN ${accountTable} u ON u.id=s.user_id WHERE s.token=? AND s.expires>? AND u.active=1`, digest(token), Date.now()));
   if (user && roles.includes(user.role)) return user;
 }
 async function login(res, u) {
   const token = randomBytes(32).toString('hex');
-  await run('DELETE FROM sessions WHERE expires<?', Date.now());
-  await run('INSERT INTO sessions VALUES(?,?,?)', digest(token), u.id, Date.now() + 12 * 3600000);
+  await run(`DELETE FROM ${sessionTable} WHERE expires<?`, Date.now());
+  await run(`INSERT INTO ${sessionTable}(token,user_id,expires) VALUES(?,?,?)`, digest(token), u.id, Date.now() + 12 * 3600000);
   res.setHeader('Set-Cookie', `session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${process.env.COOKIE_SECURE === 'true' || process.env.VERCEL ? '; Secure' : ''}`);
   return safeUser(u);
 }
@@ -269,7 +294,20 @@ async function updateAppointment(u,id,b){
       };
 }
 function normalizeRequestedChanges(old,b){const full=fields({...old,...b},{allowLegacyGravel:true});if(b.gravel!==undefined&&b.gravel!==old.gravel)full.gravel=gravelValue(b.gravel);if(full.type==='bomba'&&(!Number.isSafeInteger(Number(b.pump_id??old.pump_id))||Number(b.pump_id??old.pump_id)<1))fail('Selecione uma bomba válida.');const status=b.status??old.status;if(!['confirmado','andamento','concluido','cancelado'].includes(status))fail('Situação inválida.');const override=b.cb_demand_override===undefined?old.cb_demand_override:b.cb_demand_override===null||b.cb_demand_override===''?null:number(b.cb_demand_override,'CBs necessários',0,1000);if(override!==null&&!Number.isInteger(override))fail('Informe CBs inteiros.');return {...full,status,cb_demand_override:override,pump_id:full.type==='convencional'?null:Number(b.pump_id??old.pump_id),delivered_volume:b.delivered_volume===undefined?old.delivered_volume:b.delivered_volume===null||b.delivered_volume===''?null:volumeValue(b.delivered_volume,'Volume entregue')};}
-async function api(req, res, url) {
+async function api(req,res,url){
+  if(!concresuperMultiUnit)return dispatchApi(req,res,url);
+  const path=url.pathname;
+  const user=await session(req);
+  const scopedQuery=/^\/api\/(?:profile-photo\/\d+|appointments\/\d+\/seller-photo|presence)$/.test(path);
+  const requested=req.headers['x-concretlog-unit']??(scopedQuery?url.searchParams.get('unit'):null);
+  const details=accountSession(user,requested);
+  if(user&&requested&&!['/api/session','/api/logout','/api/login'].includes(path)&&!details.units.some(unit=>unit.id===requested))fail('Acesso não permitido para esta unidade.',403);
+  const accountRoute=/^\/api\/(?:session|login|signup|bootstrap|logout|change-password|presence|profile\/photo|users(?:\/\d+(?:\/photo)?)?)$/.test(path);
+  if(accountRoute||!user||user.status!=='aprovado'||user.must_change)return dispatchApi(req,res,url,user??null,details.unitId,requested);
+  if(!(path.startsWith('/api/laboratory')||path.startsWith('/api/technical-tickets')||path==='/api/presentation-seed'))await syncUnitAccounts(details.unitId);
+  return withUnit(details.unitId,()=>dispatchApi(req,res,url,user,details.unitId,requested));
+}
+async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, requestedUnit=null) {
   const path = url.pathname, method = req.method;
   if (concresuperProduction && (path.startsWith('/api/laboratory') || path.startsWith('/api/technical-tickets') || path === '/api/presentation-seed')) {
     fail('Recurso indisponível nesta implantação.', 404);
@@ -280,23 +318,26 @@ async function api(req, res, url) {
     if (req.headers.origin !== expected) fail('Origem não permitida.', 403);
   }
   if (path === '/api/session' && method === 'GET') {
-    const u = await session(req);
+    const u = knownUser===undefined?await session(req):knownUser;
     return {
       user: u ? safeUser(u) : null,
-      needsSetup: !await one('SELECT id FROM users LIMIT 1'),
-      branch: 'Cascavel – PR',
+      needsSetup: !await one(`SELECT id FROM ${accountTable} LIMIT 1`),
+      branch: unitLabel(activeUnit),
+      ...accountSession(u,requestedUnit),
       ...(concresuperProduction && {concresuperProduction: true, availableRoles: roles})
     };
   }
   if (path === '/api/signup' && method === 'POST') {
     await throttle(req, 'signup');
-    if (!await one('SELECT id FROM users LIMIT 1')) fail('Configure primeiro o Programador.', 409);
+    if (!await one(`SELECT id FROM ${accountTable} LIMIT 1`)) fail('Configure primeiro o Programador.', 409);
+    const input=await body(req);
     const b = userFields({
-      ...await body(req),
+      ...input,
       role: 'vendedor'
     });
-    if (await one('SELECT id FROM users WHERE username=?', b.username)) fail('Nome de usuário indisponível.', 409);
-    await run("INSERT INTO users(name,username,password,role,status) VALUES(?,?,?,?,'pendente')", b.name, b.username, b.password, b.role);
+    if (await one(`SELECT id FROM ${accountTable} WHERE username=?`, b.username)) fail('Nome de usuário indisponível.', 409);
+    if(concresuperMultiUnit)await run(`INSERT INTO ${accountTable}(name,username,password,role,status,unit_id) VALUES(?,?,?,?,'pendente',?)`, b.name,b.username,b.password,b.role,accountUnit(input.unitId));
+    else await run("INSERT INTO users(name,username,password,role,status) VALUES(?,?,?,?,'pendente')", b.name, b.username, b.password, b.role);
     return {
       message: 'Cadastro solicitado. Aguarde a aprovação do Programador.'
     };
@@ -310,35 +351,42 @@ async function api(req, res, url) {
       if (typeof b.setupToken !== 'string' || digest(b.setupToken) !== digest(process.env.ADMIN_SETUP_TOKEN)) fail('Código de configuração inválido.', 403);
     } else if (!local || process.env.NODE_ENV === 'production' || process.env.VERCEL) fail('Configure ADMIN_SETUP_TOKEN na hospedagem.', 403);
     return await transaction(async () => {
-      if (await one('SELECT id FROM users LIMIT 1')) fail('Administrador já cadastrado.', 409);
+      if (await one(`SELECT id FROM ${accountTable} LIMIT 1`)) fail('Administrador já cadastrado.', 409);
       const d = userFields({
         ...b,
         role: 'programador'
       });
-      const id = Number((await run('INSERT INTO users(name,username,password,role) VALUES(?,?,?,?)', d.name, d.username, d.password, d.role)).lastInsertRowid);
+      const id = Number((await run(`INSERT INTO ${accountTable}(name,username,password,role) VALUES(?,?,?,?)`, d.name, d.username, d.password, d.role)).lastInsertRowid);
+      const user=await one(`SELECT * FROM ${accountTable} WHERE id=?`,id);
       return {
-        user: await login(res, await one('SELECT * FROM users WHERE id=?', id))
+        user: await login(res,user),
+        ...accountSession(user,b.unitId)
       };
     });
   }
   if (path === '/api/login' && method === 'POST') {
     await throttle(req, 'login');
     const b = await body(req);
-    const u = await one('SELECT * FROM users WHERE username=? AND active=1', String(b.username || '').toLowerCase().trim());
+    const u = await one(`SELECT * FROM ${accountTable} WHERE username=? AND active=1`, String(b.username || '').toLowerCase().trim());
     if (typeof b.password !== 'string' || b.password.length > 128) fail('Usuário ou senha incorretos.', 401);
     const valid = passwordValid(b.password, u?.password || ('0').repeat(32) + ':' + ('0').repeat(128));
     if (!u || !valid) fail('Usuário ou senha incorretos.', 401);
     if (!roles.includes(u.role)) fail('Perfil indisponível nesta implantação.', 403);
     if (u.status !== 'aprovado') fail('Acesso pendente de aprovação ou bloqueado pelo Programador.', 403);
+    if(concresuperMultiUnit&&b.unitId){
+      const requested=accountUnit(b.unitId);
+      if(!canAccessAllUnits(u.role)&&u.unit_id!==requested)fail('Esta conta pertence a outra unidade.',403);
+    }
     return {
-      user: await login(res, u)
+      user: await login(res, u),
+      ...accountSession(u,b.unitId??requestedUnit)
     };
   }
-  const u = await session(req);
+  const u = knownUser===undefined?await session(req):knownUser;
   if (!u) fail('Entre para continuar.', 401);
   if (path === '/api/logout' && method === 'POST') {
     const token = (req.headers.cookie || '').match(/(?:^|;\s*)session=([^;]+)/)?.[1];
-    if (token) await transaction(async()=>{await run('DELETE FROM presence_clients WHERE session_token=?',digest(token));await run('DELETE FROM sessions WHERE token=?',digest(token));});
+    if (token) await transaction(async()=>{await run(`DELETE FROM ${presenceTable} WHERE session_token=?`,digest(token));await run(`DELETE FROM ${sessionTable} WHERE token=?`,digest(token));});
     res.setHeader('Set-Cookie', 'session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
     return {
       ok: true
@@ -352,11 +400,13 @@ async function api(req, res, url) {
     if (b.newPassword === b.currentPassword) fail('Escolha uma senha diferente da atual.');
     const hash = passwordHash(b.newPassword);
     return await transaction(async () => {
-      await run('UPDATE users SET password=?,must_change=0 WHERE id=?', hash, u.id);
-      await run('DELETE FROM sessions WHERE user_id=?', u.id);
-      await audit(u, 'trocar senha', 'usuario', u.id, {});
+      await run(`UPDATE ${accountTable} SET password=?,must_change=0 WHERE id=?`, hash, u.id);
+      await run(`DELETE FROM ${sessionTable} WHERE user_id=?`, u.id);
+      await accountAudit(u, 'trocar senha', 'usuario', u.id, {},activeUnit);
+      const user=await one(`SELECT * FROM ${accountTable} WHERE id=?`,u.id);
       return {
-        user: await login(res, await one('SELECT * FROM users WHERE id=?', u.id))
+        user: await login(res,user),
+        ...accountSession(user,activeUnit)
       };
     });
   }
@@ -389,31 +439,32 @@ async function api(req, res, url) {
   if(path.startsWith('/api/equipment-maintenance'))return equipmentMaintenanceApi({path,method,url,u,body:()=>body(req)});
   if(path==='/api/pump-programs'||path.startsWith('/api/pump-programs/'))return pumpProgramsApi({path,method,url,u,body:()=>body(req)});
   if(path.startsWith('/api/contracts'))return contractsApi({path,method,url,u,body:()=>body(req),createAppointment});
-  if(path==='/api/presence'&&method==='GET')return {users:await onlineUsers(),ttl_seconds:90};
+  if(path==='/api/presence'&&method==='GET')return {users:await onlineUsers(Date.now(),activeUnit),ttl_seconds:90};
   if(path==='/api/presence'&&method==='POST'){
     const b=await body(req),token=(req.headers.cookie||'').split(';').map(value=>value.trim()).find(value=>value.startsWith('session='))?.slice(8);
-    await updatePresence(digest(token),b.client_id,b.online);
-    return b.online?{users:await onlineUsers(),ttl_seconds:90}:{ok:true};
+    await updatePresence(digest(token),b.client_id,b.online,Date.now(),activeUnit);
+    return b.online?{users:await onlineUsers(Date.now(),activeUnit),ttl_seconds:90}:{ok:true};
   }
   const userPhotoPath=path.match(/^\/api\/users\/(\d+)\/photo$/);
   if((path==='/api/profile/photo'||userPhotoPath) && method==='PATCH') {
     if(userPhotoPath&&u.role!=='programador')fail('Somente o Programador pode alterar fotos da equipe.',403);
     const targetId=userPhotoPath?Number(userPhotoPath[1]):u.id;
-    if(!await one('SELECT id FROM users WHERE id=?',targetId))fail('Usuário não encontrado.',404);
+    if(!await one(`SELECT id FROM ${accountTable} WHERE id=?`,targetId))fail('Usuário não encontrado.',404);
     const b=await body(req,180000),image=b.image;
     if(image!==null){
       if(typeof image!=='string'||!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(image))fail('Envie uma foto JPEG válida.');
       const bytes=Buffer.from(image.split(',')[1],'base64');
       if(bytes.length>120000||bytes.length<4||bytes[0]!==255||bytes[1]!==216||bytes.at(-2)!==255||bytes.at(-1)!==217)fail('Foto inválida ou maior que 120 KB.');
-      await run('INSERT INTO user_photos(user_id,image,version) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET image=excluded.image,version=excluded.version',targetId,image,randomBytes(12).toString('hex'));
-    }else await run('DELETE FROM user_photos WHERE user_id=?',targetId);
-    if(userPhotoPath)await audit(u,image===null?'remover foto':'alterar foto','usuario',targetId,{});
+      await run(`INSERT INTO ${photoTable}(user_id,image,version) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET image=excluded.image,version=excluded.version`,targetId,image,randomBytes(12).toString('hex'));
+    }else await run(`DELETE FROM ${photoTable} WHERE user_id=?`,targetId);
+    if(userPhotoPath)await accountAudit(u,image===null?'remover foto':'alterar foto','usuario',targetId,{},activeUnit);
     return {ok:true};
   }
   if(/^\/api\/profile-photo\/\d+$/.test(path)&&method==='GET'){
     const id=Number(path.split('/').pop());
-    if(!manager(u)&&id!==u.id&&!await userIsOnline(id))fail('Foto não encontrada.',404);
-    const photo=await one('SELECT image FROM user_photos WHERE user_id=?',id);if(!photo)fail('Foto não encontrada.',404);
+    if(concresuperMultiUnit&&!await one('SELECT id FROM users WHERE id=?',id))fail('Foto não encontrada.',404);
+    if(!manager(u)&&id!==u.id&&!await accountScope(()=>userIsOnline(id,Date.now(),activeUnit)))fail('Foto não encontrada.',404);
+    const photo=await accountPhoto(id);if(!photo)fail('Foto não encontrada.',404);
     res.setHeader('Content-Type','image/jpeg');res.end(Buffer.from(photo.image.split(',')[1],'base64'));return;
   }
   if(path==='/api/cb-utilization'&&method==='GET'){if(!manager(u))fail('Sem permissão.',403);return cbUtilization(date(url.searchParams.get('date')));}
@@ -430,7 +481,11 @@ async function api(req, res, url) {
       manager(u)?query("SELECT id,name FROM users WHERE role='vendedor' AND active=1 AND status='aprovado' ORDER BY name"):Promise.resolve([{id:u.id,name:u.name}]),
       one("SELECT value FROM settings WHERE key='buffer_minutes'")
     ]);
-    return {profiles,pumps,sellers,buffer:Number(settings.value),branch:'Cascavel – PR'};
+    if(concresuperMultiUnit){
+      const versions=await scopedPhotoVersions(profiles.map(profile=>profile.id));
+      for(const profile of profiles)profile.version=versions.get(profile.id)??null;
+    }
+    return {profiles,pumps,sellers,buffer:Number(settings.value),branch:unitLabel(activeUnit)};
   }
 
   if(path==='/api/fleet' && method==='GET') {
@@ -517,6 +572,10 @@ async function api(req, res, url) {
   if (path === '/api/appointments' && method === 'GET') {
     const from = date(url.searchParams.get('from')), to = date(url.searchParams.get('to'));
     const rows = await query(`SELECT a.*,u.name seller_name,p.name pump_name,photo.version seller_photo_version FROM appointments a JOIN users u ON u.id=a.seller_id LEFT JOIN pumps p ON p.id=a.pump_id LEFT JOIN user_photos photo ON photo.user_id=a.seller_id WHERE date BETWEEN ? AND ? ORDER BY date,start`, from, to);
+    if(concresuperMultiUnit){
+      const versions=await scopedPhotoVersions([...new Set(rows.map(row=>row.seller_id))]);
+      for(const row of rows)row.seller_photo_version=versions.get(row.seller_id)??null;
+    }
     const full=await withCustomerCodes(manager(u)?rows:rows.filter(a=>a.seller_id===u.id));
     if(manager(u))return full;
     const own=new Map(full.map(a=>[a.id,a]));
@@ -524,9 +583,10 @@ async function api(req, res, url) {
   }
   if(/^\/api\/appointments\/\d+\/seller-photo$/.test(path)&&method==='GET'){
     if(!manager(u)&&u.role!=='vendedor')fail('Sem permissão.',403);
-    const row=await one("SELECT photo.image,a.status FROM appointments a JOIN user_photos photo ON photo.user_id=a.seller_id WHERE a.id=?",Number(path.split('/')[3]));
+    const row=await one('SELECT seller_id,status FROM appointments WHERE id=?',Number(path.split('/')[3]));
     if(!row||!manager(u)&&row.status==='cancelado')fail('Foto não encontrada.',404);
-    res.setHeader('Content-Type','image/jpeg');res.setHeader('Cache-Control','private, no-store');res.end(Buffer.from(row.image.split(',')[1],'base64'));return;
+    const photo=await accountPhoto(row.seller_id);if(!photo)fail('Foto não encontrada.',404);
+    res.setHeader('Content-Type','image/jpeg');res.setHeader('Cache-Control','private, no-store');res.end(Buffer.from(photo.image.split(',')[1],'base64'));return;
   }
   if(['/api/appointments/repeat/preview','/api/appointments/repeat'].includes(path)&&method==='POST'){
     if(!manager(u))fail('Somente a logística pode criar agendamentos repetidos.',403);
@@ -649,19 +709,26 @@ async function api(req, res, url) {
   }
   if (path === '/api/users' && method === 'GET') {
     if (u.role !== 'programador') fail('Sem permissão.', 403);
+    if(concresuperMultiUnit){
+      const records=await query('SELECT id,name,username,role,active,status,must_change,unit_id AS unitId FROM unit_accounts ORDER BY name');
+      return records.filter(account=>account.unitId===activeUnit||canAccessAllUnits(account.role));
+    }
     return await query('SELECT id,name,username,role,active,status,must_change FROM users ORDER BY name');
   }
   if (path === '/api/users' && method === 'POST') {
     if (u.role !== 'programador') fail('Sem permissão.', 403);
-    const b = userFields(await body(req));
+    const input=await body(req),b=userFields(input),unit=accountUnit(input.unitId,activeUnit);
     if (b.role === 'programador') fail('O perfil Programador pertence somente à conta inicial.', 403);
-    if (await one('SELECT id FROM users WHERE username=?', b.username)) fail('Nome de usuário já cadastrado.', 409);
+    if (await one(`SELECT id FROM ${accountTable} WHERE username=?`, b.username)) fail('Nome de usuário já cadastrado.', 409);
     return await transaction(async () => {
-      const id = Number((await run('INSERT INTO users(name,username,password,role,must_change) VALUES(?,?,?,?,1)', b.name, b.username, b.password, b.role)).lastInsertRowid);
-      await audit(u, 'criar', 'usuario', id, {
+      const created=concresuperMultiUnit
+        ? await run('INSERT INTO unit_accounts(name,username,password,role,must_change,unit_id) VALUES(?,?,?,?,1,?)',b.name,b.username,b.password,b.role,unit)
+        : await run('INSERT INTO users(name,username,password,role,must_change) VALUES(?,?,?,?,1)',b.name,b.username,b.password,b.role);
+      const id=Number(created.lastInsertRowid);
+      await accountAudit(u, 'criar', 'usuario', id, {
         name: b.name,
         role: b.role
-      });
+      },unit);
       return {
         id
       };
@@ -670,14 +737,14 @@ async function api(req, res, url) {
   if ((/^\/api\/users\/\d+$/).test(path) && method === 'PATCH') {
     if (u.role !== 'programador') fail('Sem permissão.', 403);
     const id = Number(path.split('/').pop()), b = await body(req);
-    const target = await one('SELECT * FROM users WHERE id=?', id);
+    const target = await one(`SELECT * FROM ${accountTable} WHERE id=?`, id);
     if (!target) fail('Usuário não encontrado.', 404);
     if(b.action==='rename'){
       const name=text(b.name,'nome',200);
       return transaction(async()=>{
-        const current=await one('SELECT name FROM users WHERE id=?',id);
+        const current=await one(`SELECT name FROM ${accountTable} WHERE id=?`,id);
         if(typeof b.expected_name!=='string'||current.name!==b.expected_name)fail('O nome foi alterado por outra sessão. Atualize a lista e tente novamente.',409);
-        if(name!==current.name){await run('UPDATE users SET name=? WHERE id=?',name,id);await audit(u,'editar nome','usuario',id,{before:current.name,after:name});}
+        if(name!==current.name){await run(`UPDATE ${accountTable} SET name=? WHERE id=?`,name,id);await accountAudit(u,'editar nome','usuario',id,{before:current.name,after:name},activeUnit);}
         return {id,name};
       });
     }
@@ -688,9 +755,9 @@ async function api(req, res, url) {
       if (typeof b.password !== 'string' || b.password.length < 8 || b.password.length > 128) fail('Senha temporária: entre 8 e 128 caracteres.');
       const hash = passwordHash(b.password);
       return await transaction(async () => {
-        await run('UPDATE users SET password=?,must_change=1 WHERE id=?', hash, id);
-        await run('DELETE FROM sessions WHERE user_id=?', id);
-        await audit(u, 'redefinir senha', 'usuario', id, {});
+        await run(`UPDATE ${accountTable} SET password=?,must_change=1 WHERE id=?`, hash, id);
+        await run(`DELETE FROM ${sessionTable} WHERE user_id=?`, id);
+        await accountAudit(u, 'redefinir senha', 'usuario', id, {},activeUnit);
         return {
           ok: true
         };
@@ -698,12 +765,13 @@ async function api(req, res, url) {
     }
     if (!['aprovado', 'bloqueado'].includes(b.status) || !roles.includes(b.role) || b.role === 'programador') fail('Perfil ou situação inválidos.');
     return await transaction(async () => {
-      await run('UPDATE users SET role=?,status=? WHERE id=?', b.role, b.status, id);
-      await run('DELETE FROM sessions WHERE user_id=?', id);
-      await audit(u, 'alterar acesso', 'usuario', id, {
+      if(concresuperMultiUnit)await run('UPDATE unit_accounts SET role=?,status=?,unit_id=? WHERE id=?',b.role,b.status,accountUnit(b.unitId,target.unit_id),id);
+      else await run('UPDATE users SET role=?,status=? WHERE id=?', b.role, b.status, id);
+      await run(`DELETE FROM ${sessionTable} WHERE user_id=?`, id);
+      await accountAudit(u, 'alterar acesso', 'usuario', id, {
         role: b.role,
         status: b.status
-      });
+      },activeUnit);
       return {
         ok: true
       };
@@ -750,7 +818,10 @@ async function api(req, res, url) {
   }
   if (path === '/api/audit' && method === 'GET') {
     if (u.role !== 'programador') fail('Sem permissão.', 403);
-    return await query('SELECT a.*,u.name user_name FROM audit a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 100');
+    const logs=await query('SELECT a.*,u.name user_name FROM audit a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 100');
+    if(!concresuperMultiUnit)return logs;
+    const accessLogs=await accountScope(()=>query('SELECT a.*,u.name user_name FROM unit_account_audit a LEFT JOIN unit_accounts u ON u.id=a.user_id WHERE a.unit_id=? ORDER BY a.id DESC LIMIT 100',activeUnit));
+    return [...logs,...accessLogs].sort((a,b)=>b.created_at.localeCompare(a.created_at)||b.id-a.id).slice(0,100);
   }
   fail('Recurso não encontrado.', 404);
 }
@@ -798,6 +869,7 @@ export async function handler(req, res) {
     if (url.pathname.startsWith('/api/')) {
       const started=performance.now();
       await initialize();
+      if(concresuperMultiUnit)await initializeUnitAccounts();
       const initialized=performance.now();
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');

@@ -40,3 +40,28 @@
 .profile-photo-button{border:0;background:transparent;padding:0;border-radius:50%;flex-shrink:0}.profile-avatar{width:32px;height:32px;object-fit:cover;border-radius:50%;flex-shrink:0;display:inline-grid;vertical-align:middle}.seller-identity{display:inline-flex;align-items:center;gap:7px}.seller-identity .profile-avatar{width:25px;height:25px;font-size:9px}.booking-footer .profile-avatar{width:20px;height:20px}.profile-photo-preview{text-align:center;margin:12px 0 20px}.profile-photo-preview .profile-avatar{width:96px;height:96px;font-size:26px}@media print{.profile-avatar{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
 
 .team-member{display:flex;align-items:center;gap:12px;min-width:0}.team-member>.profile-avatar{width:44px;height:44px;font-size:14px}.team-member>div{min-width:0;overflow-wrap:anywhere}.team-member .team-photo-status{font-size:10px;color:var(--muted);margin-top:4px}
+
+.unit-switch-sidebar {
+  display:block;
+  margin-top:4px;
+  padding:8px 10px;
+  color:#e3eceb;
+  background:#204347;
+  border-color:#507273;
+  color-scheme:dark;
+  cursor:pointer;
+}
+.unit-switch-mobile {display:none;}
+@media(max-width:760px) {
+  .branch-tab-with-switch {display:none;}
+  .unit-switch-mobile {
+    display:block;
+    width:auto;
+    max-width:65%;
+    margin-bottom:7px;
+    border-color:#c9ded5;
+    color:var(--green);
+    font-weight:600;
+    cursor:pointer;
+  }
+}

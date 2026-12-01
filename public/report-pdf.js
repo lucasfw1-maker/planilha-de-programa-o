@@ -20,7 +20,7 @@ function reportFileName(page){
  if(page==='maintenanceReport')return 'manutencoes-'+state.maintenanceReportFilters.from+'.pdf';
  if(page==='customerContractReport')return 'historico-cliente-'+state.selectedContractId+'.pdf';
  if(page==='contractReport')return 'contratos-ligacoes-'+state.contractReportDate+'.pdf';
- if(page==='next')return 'programacao-cascavel-'+loadingReportDate()+'.pdf';
+ if(page==='next')return 'programacao-'+unitFileKey()+'-'+loadingReportDate()+'.pdf';
  if(page==='production')return 'producao-e-metas-'+state.productionFilters.month+'.pdf';
  if(page==='changes')return 'cancelamentos-remarcacoes-'+state.changeFilters.from+'.pdf';
  return 'programacao-e-volumes-'+state.from+'.pdf';
@@ -30,7 +30,7 @@ async function reportAvatar(author){
  ctx.beginPath();ctx.arc(64,64,63,0,Math.PI*2);ctx.clip();ctx.fillStyle='#087c2d';ctx.fillRect(0,0,128,128);
  if(author.version){
   try{
-   const image=new Image();await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Foto indisponível')),7000);image.onload=()=>{clearTimeout(timer);resolve();};image.onerror=()=>{clearTimeout(timer);reject(Error('Foto indisponível'));};image.src='/api/profile-photo/'+author.id+'?v='+encodeURIComponent(author.version);});
+   const image=new Image();await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Foto indisponível')),7000);image.onload=()=>{clearTimeout(timer);resolve();};image.onerror=()=>{clearTimeout(timer);reject(Error('Foto indisponível'));};image.src='/api/profile-photo/'+author.id+'?v='+encodeURIComponent(author.version)+unitQuery();});
    ctx.drawImage(image,0,0,128,128);return canvas.toDataURL('image/png');
   }catch{}
  }
@@ -91,7 +91,7 @@ async function printReport(){
   document.body.append(surface);await document.fonts.ready;
   await Promise.all([...content.querySelectorAll('img')].map(image=>image.decode().catch(()=>{})));
   const pdf=new window.jspdf.jsPDF({orientation:'portrait',unit:'mm',format:'a4',compress:false});
-  pdf.setProperties({title:content.querySelector('.report-document-title h2')?.textContent||'Relatório ConcretLog',author:author.name,subject:author.role+' · Concresuper Cascavel'});
+  pdf.setProperties({title:content.querySelector('.report-document-title h2')?.textContent||'Relatório ConcretLog',author:author.name,subject:author.role+' · Concresuper '+unitName()});
   const geometry=reportGeometry(content),width=900,mmPerPixel=(pdf.internal.pageSize.getWidth()-28)/width,capacity=(pdf.internal.pageSize.getHeight()-40)/mmPerPixel,pages=[];
   for(let start=0;start<geometry.height;){
    const table=start>0?geometry.tables.find(table=>start>=table.top-.5&&start<table.bottom-.5):null,heading=table?.height||0,end=reportPageEnd(start,capacity-heading,geometry.height,geometry.protectedBoxes);

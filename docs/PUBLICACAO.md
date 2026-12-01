@@ -53,6 +53,12 @@ A coroa de contorno aparece somente para o único Programador cadastrado inicial
 
 ## Evidências e pendências
 
+### Operação com seis unidades
+
+No projeto operacional, mantenha a base atual como Cascavel. Conecte cinco bancos Turso separados para Toledo, Marechal, Guaíra, Palotina e Matelândia. Configure um par de variáveis para cada cidade no ambiente Production, começando com `TOLEDO_TURSO_DATABASE_URL` e `TOLEDO_TURSO_AUTH_TOKEN` e substituindo o prefixo por `MARECHAL`, `GUAIRA`, `PALOTINA` e `MATELANDIA`. Defina `CONCRESUPER_MULTI_UNIT=true` depois de verificar as conexões.
+
+Na primeira inicialização, os usuários existentes recebem Cascavel como unidade. Programador, gerentes, controle de logística e manutenção podem trocar de filial com as permissões de seus perfis. O cadastro de vendedores define uma única unidade. As equipes e equipamentos ficam no banco da filial informada no cadastro. As bases Pacaembu e Aeroporto continuam como filtros dentro de uma unidade.
+
 A entrada serverless e as regras de configuração são testadas localmente, assim como a persistência entre reinícios, os conflitos concorrentes e o fluxo no navegador. Isso **não equivale a uma implantação já feita na Vercel**: o banco remoto e a URL real precisam ser verificados após a conexão das contas e a publicação.
 
 Sem acesso conectado ao projeto da Vercel e sem o endereço/token do banco próprio, não é possível efetuar ou validar a publicação remota. O projeto anterior permanece independente.
