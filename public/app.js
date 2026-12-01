@@ -89,7 +89,58 @@ function unitField(units, selected=state.unitId) {
   return `<label>Filial<select name="unitId" required>${placeholder}${unitOptionsMarkup(units,selected)}</select></label>`;
 }
 function unitSwitcher(className, label) {
-  return `<select class="${className}" data-switch-unit aria-label="${label}">${unitOptionsMarkup(state.units,state.unitId)}</select>`;
+  const menuId = className + '-menu';
+  const activeLabel = unitLabel();
+  const links = state.units.map(unit => {
+    const url = new URL(location.href);
+    url.searchParams.set('unidade', unit.id);
+    const active = unit.id === state.unitId;
+    return `<a class="unit-menu-link" href="${esc(url.pathname + url.search + url.hash)}"${active?' aria-current="true" autofocus':''}>${esc(unit.label)}${active?icon('check'):''}</a>`;
+  }).join('');
+  return `<div class="${className}" data-unit-switcher>
+    <button type="button" class="unit-switch-trigger" popovertarget="${menuId}" aria-label="${esc(label + ', ' + activeLabel)}" aria-controls="${menuId}">
+      <span>${esc(activeLabel)}</span>${icon('right')}
+    </button>
+    <div id="${menuId}" class="unit-menu" popover="auto" role="group" aria-label="Unidades">${links}</div>
+  </div>`;
+}
+function positionUnitMenu(menu, trigger) {
+  const anchor = trigger.getBoundingClientRect();
+  const sidebar = trigger.closest('.sidebar')?.getBoundingClientRect();
+  const tag = trigger.closest('.unit-tag')?.getBoundingClientRect();
+  const {clientWidth, clientHeight} = document.documentElement;
+  const margin = 8;
+  const width = Math.min(224, clientWidth - 2 * margin, sidebar ? sidebar.right - anchor.left - 16 : Infinity);
+  const top = tag?.top ?? anchor.top;
+  const above = top - 2 * margin;
+  const below = clientHeight - anchor.bottom - 2 * margin;
+  const openUp = below < 270 && above > below;
+  menu.style.left = Math.max(margin, Math.min(anchor.left, clientWidth - width - margin)) + 'px';
+  menu.style.width = width + 'px';
+  menu.style.maxHeight = Math.max(0, openUp ? above : below) + 'px';
+  menu.style.top = openUp ? 'auto' : anchor.bottom + margin + 'px';
+  menu.style.bottom = openUp ? clientHeight - top + margin + 'px' : 'auto';
+}
+function bindUnitSwitcher(switcher) {
+  const trigger = $('.unit-switch-trigger', switcher);
+  const menu = $('.unit-menu', switcher);
+  const links = $$('.unit-menu-link', menu);
+  menu.addEventListener('beforetoggle', event => {
+    if (event.newState === 'open') positionUnitMenu(menu, trigger);
+  });
+  const current = $('[aria-current="true"]', menu);
+  if (current) current.onclick = event => {
+    event.preventDefault();
+    menu.hidePopover();
+    trigger.focus();
+  };
+  menu.addEventListener('keydown', event => {
+    const index = links.indexOf(document.activeElement);
+    const target = {ArrowDown:(index+1)%links.length,ArrowUp:(index+links.length-1)%links.length,Home:0,End:links.length-1}[event.key];
+    if (target === undefined) return;
+    event.preventDefault();
+    links[target].focus();
+  });
 }
 function writeInUnit(path, data, method='POST') {
   const {unitId,...body}=data;
@@ -380,13 +431,7 @@ function settingsPage() {
   return heading('Configurações','Cadastros e regras da unidade '+unitLabel('Cascavel – PR')+'.')+`<div class="notice">Perfil Programador · acesso administrativo.${state.unitOptions?.length?'':' Esta primeira versão atende à filial Cascavel. Novas filiais e login compartilhado serão integrados após definir a estrutura do outro sistema.'}</div><div class="settings-grid"><div><div class="panel"><div class="panel-header"><h2>Equipe e acessos</h2><button class="soft" id="new-user">${icon('plus')} Novo usuário</button></div>${state.users.map(u=>`<div class="list-row"><div class="team-member"><button class="team-photo-button" data-user-photo="${u.id}" aria-label="Alterar foto de ${esc(u.name)}" title="Alterar foto de ${esc(u.name)}">${profileAvatar(u.id,u.name)}</button><div><strong>${esc(u.name)}</strong><small>${esc(u.username)}</small>${u.unitId||u.unit_id?`<small>${esc(state.unitOptions?.find(unit=>unit.id===(u.unitId||u.unit_id))?.label||'')}</small>`:''}<small class="team-photo-status">${state.meta.profiles?.some(p=>p.id===u.id&&p.version)?'Com foto':'Sem foto'}</small></div></div><div><span class="badge">${roleNames[u.role]}</span><small>${esc(u.status)}${u.must_change?' · senha temporária':''}</small><div class="actions user-actions"><button data-user-edit-name="${u.id}">${icon('edit')} Editar nome</button>${u.role!=='programador'?`<button data-user-access="${u.id}">Acesso</button><button data-user-reset="${u.id}">Redefinir senha</button>`:''}</div></div></div>`).join('')}</div></div><div>${canLab()?`<div class="panel"><div class="panel-header"><h2>Responsável técnico do laboratório</h2></div><form id="lab-responsible-form" class="settings-form"><label>Responsável técnico<input name="responsible_name" required maxlength="200" value="${esc(state.labPolicy?.responsible_name||'')}"></label><label>CREA<input name="crea" required maxlength="100" value="${esc(state.labPolicy?.crea||'')}"></label><p class="subtitle">Usado automaticamente nos novos laudos. Documentos já emitidos mantêm os dados registrados na emissão.</p><button class="primary" type="submit">Salvar responsável técnico</button></form></div>`:''}<div class="panel"><div class="panel-header"><h2>Regras de agendamento</h2></div><form id="settings-form" class="settings-form"><label>Intervalo mínimo entre obras (minutos)<input type="number" min="0" max="240" name="buffer" value="${state.meta.buffer}" required></label><p class="subtitle">Tempo reservado para deslocamento e preparação da mesma bomba. Alterar esta regra não reorganiza reservas existentes.</p><button class="primary" type="submit">Salvar configuração</button></form></div><div class="panel"><div class="panel-header"><h2>Histórico de alterações</h2><small>Últimas 100 ações</small></div>${state.audit.slice(0,12).map(a=>`<div class="audit-item"><strong>${esc(a.user_name)}</strong> · ${esc(a.action)} ${esc(a.entity)} #${a.entity_id}<br><small>${esc(a.created_at)} UTC</small></div>`).join('')||'<div class="empty">Nenhuma alteração registrada.</div>'}</div></div></div>`;
 }
 function bindShell() {
-  $$('[data-switch-unit]').forEach(select=>select.onchange=()=>{
-    const unitId=select.value;
-    if(unitId===state.unitId||!state.units.some(unit=>unit.id===unitId))return;
-    const url=new URL(location.href);
-    url.searchParams.set('unidade',unitId);
-    location.assign(url.href);
-  });
+  $$('[data-unit-switcher]').forEach(bindUnitSwitcher);
   $$('[data-nav-expand]').forEach(button=>button.onclick=()=>{const group=button.dataset.navExpand,open=button.getAttribute('aria-expanded')!=='true';state.navGroups[group]=open;$('#nav-submenu-'+group).hidden=!open;button.setAttribute('aria-expanded',String(open));button.setAttribute('aria-label',(open?'Fechar':'Abrir')+' menus de '+(group==='agenda'?'Agenda de obras':group==='laboratory'?'Laboratório':'Clientes'));button.querySelector('path').setAttribute('d',open?'m6 15 6-6 6 6':'m6 9 6 6 6-6');});
   $$('[data-page],[data-goto]').forEach(b=>b.onclick=async()=>{state.page=b.dataset.page||b.dataset.goto;if(state.page==='next')state.loadingDate='';await refresh();});
   $('#my-photo').onclick=()=>openProfilePhoto();
@@ -959,7 +1004,7 @@ function homePage(){
  const first=state.user.name.trim().split(/\s+/)[0];
  const upcoming=active.slice(0,6);
  const shortcut=(page,title,description,ico)=>`<button class="home-module" data-goto="${page}"><span class="home-module-icon">${icon(ico)}</span><span><strong>${title}</strong><small>${description}</small></span><span class="home-module-arrow">${icon('right')}</span></button>`;
- return `<section class="home-welcome"><div><div class="eyebrow">CONCRETLOG · CASCAVEL, PR</div><h1>Olá, ${esc(first)}!</h1><p>Bem-vindo ao ConcretLog.<br>Sua operação conectada, do planejamento à entrega.</p><button data-goto="agenda">${icon('calendar')} Acessar programação ${icon('right')}</button></div></section><section class="stats home-stats">${stat('Concretagens hoje',daily.length,'obras',isManager()?'Programação da filial':'Suas obras agendadas','truck')}${stat('Volume programado',num(volume),'m³','Programação de hoje','cube')}${stat('Viagens previstas',daily.reduce((sum,a)=>sum+(a.trips||0),0),'viagens','Estimativa por capacidade','truck')}${stat('Solicitações',pending,'pendentes',isManager()?'Reservas para analisar':'Acompanhe seus pedidos','request')}</section><section class="home-modules">${shortcut('agenda','Programação','Agenda de obras, bombas e entregas convencionais.','truck')}${shortcut('reports','Relatórios','Volumes programados, entregues e resultados.','chart')}${shortcut('requests',isManager()?'Solicitações':'Minhas solicitações',isManager()?'Analise reservas e acompanhe as solicitações.':'Solicite uma reserva e acompanhe a aprovação.','request')}${canManageProduction()?shortcut('management','Gerência','Bombas, frota disponível e metas mensais.','pump'):shortcut('customers','Clientes','Informações salvas para agilizar a programação.','users')}</section><section class="home-overview"><div class="panel"><div class="panel-header"><h2>Volume programado <span class="muted">(m³)</span></h2><small>Hoje e próximos 6 dias</small></div><div class="home-volume-chart">${homeVolumeChart(active,day)}</div></div><div class="panel"><div class="panel-header"><h2>Próximas concretagens</h2><button class="home-view-all" data-goto="agenda">Ver agenda ${icon('right')}</button></div><div class="home-upcoming">${upcoming.map(a=>`<button class="home-upcoming-item" data-home-date="${a.date}"><span class="home-upcoming-time">${icon('clock')}<strong>${esc(a.start)}</strong><small>${fmt(a.date,{day:'2-digit',month:'2-digit'})}</small></span><span class="home-upcoming-work"><strong>${esc(customerName(a.customer))}</strong><small>${esc(a.pump_name||'Convencional')} · ${esc(displayPiece(a.piece||''))}</small></span><strong class="home-upcoming-volume">${num(a.planned_volume)} m³</strong></button>`).join('')||'<div class="empty">Nenhuma obra agendada neste período.</div>'}</div></div></section>`;
+ return `<section class="home-welcome"><div><div class="eyebrow">${esc('CONCRETLOG · '+unitName().toLocaleUpperCase('pt-BR')+', PR')}</div><h1>Olá, ${esc(first)}!</h1><p>Bem-vindo ao ConcretLog.<br>Sua operação conectada, do planejamento à entrega.</p><button data-goto="agenda">${icon('calendar')} Acessar programação ${icon('right')}</button></div></section><section class="stats home-stats">${stat('Concretagens hoje',daily.length,'obras',isManager()?'Programação da filial':'Suas obras agendadas','truck')}${stat('Volume programado',num(volume),'m³','Programação de hoje','cube')}${stat('Viagens previstas',daily.reduce((sum,a)=>sum+(a.trips||0),0),'viagens','Estimativa por capacidade','truck')}${stat('Solicitações',pending,'pendentes',isManager()?'Reservas para analisar':'Acompanhe seus pedidos','request')}</section><section class="home-modules">${shortcut('agenda','Programação','Agenda de obras, bombas e entregas convencionais.','truck')}${shortcut('reports','Relatórios','Volumes programados, entregues e resultados.','chart')}${shortcut('requests',isManager()?'Solicitações':'Minhas solicitações',isManager()?'Analise reservas e acompanhe as solicitações.':'Solicite uma reserva e acompanhe a aprovação.','request')}${canManageProduction()?shortcut('management','Gerência','Bombas, frota disponível e metas mensais.','pump'):shortcut('customers','Clientes','Informações salvas para agilizar a programação.','users')}</section><section class="home-overview"><div class="panel"><div class="panel-header"><h2>Volume programado <span class="muted">(m³)</span></h2><small>Hoje e próximos 6 dias</small></div><div class="home-volume-chart">${homeVolumeChart(active,day)}</div></div><div class="panel"><div class="panel-header"><h2>Próximas concretagens</h2><button class="home-view-all" data-goto="agenda">Ver agenda ${icon('right')}</button></div><div class="home-upcoming">${upcoming.map(a=>`<button class="home-upcoming-item" data-home-date="${a.date}"><span class="home-upcoming-time">${icon('clock')}<strong>${esc(a.start)}</strong><small>${fmt(a.date,{day:'2-digit',month:'2-digit'})}</small></span><span class="home-upcoming-work"><strong>${esc(customerName(a.customer))}</strong><small>${esc(a.pump_name||'Convencional')} · ${esc(displayPiece(a.piece||''))}</small></span><strong class="home-upcoming-volume">${num(a.planned_volume)} m³</strong></button>`).join('')||'<div class="empty">Nenhuma obra agendada neste período.</div>'}</div></div></section>`;
 }
 function homeVolumeChart(rows,start){
  const days=Array.from({length:7},(_,i)=>{const date=shift(start,i);return {date,volume:rows.filter(a=>a.date===date).reduce((sum,a)=>sum+(a.planned_volume||0),0)};}),max=Math.max(1,...days.map(d=>d.volume));
