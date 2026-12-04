@@ -27,7 +27,7 @@ import {saveCustomer,customerKey,customerName,customerAddresses,customerWorks} f
 import {changeKind,recordChange,searchName} from './changes.mjs';
 import {query, one, run, transaction, initialize, withUnit} from './storage.mjs';
 import {DEFAULT_UNIT, unitById, canAccessAllUnits, concresuperProduction, concresuperMultiUnit} from './unit-scope.mjs';
-import {accountTable, sessionTable, photoTable, initializeUnitAccounts, syncUnitAccounts, unitSessionDetails, readUnitSession} from './unit-accounts.mjs';
+import {accountTable, sessionTable, photoTable, disabledPassword, initializeUnitAccounts, syncUnitAccounts, unitSessionDetails, readUnitSession} from './unit-accounts.mjs';
 import {randomBytes, scryptSync, timingSafeEqual, createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
@@ -322,10 +322,12 @@ async function api(req,res,url){
 }
 async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, requestedUnit=null) {
   const path = url.pathname, method = req.method;
+  const userAccountPath=path.match(/^\/api\/users\/(\d+)$/);
   if (concresuperProduction && (path.startsWith('/api/laboratory') || path.startsWith('/api/technical-tickets') || path === '/api/presentation-seed')) {
     fail('Recurso indisponível nesta implantação.', 404);
   }
-  if (!['GET', 'POST', 'PATCH'].includes(method)&&!(method==='DELETE'&&/^\/api\/laboratory\/moisture\/\d+$/.test(path))) fail('Método não permitido.', 405);
+  const canDelete=method==='DELETE'&&(concresuperProduction&&userAccountPath||/^\/api\/laboratory\/moisture\/\d+$/.test(path));
+  if (!['GET', 'POST', 'PATCH'].includes(method)&&!canDelete) fail('Método não permitido.', 405);
   if (method !== 'GET' && req.headers.origin) {
     const expected = process.env.APP_ORIGIN || `${process.env.VERCEL ? 'https' : 'http'}://${req.headers.host}`;
     if (req.headers.origin !== expected) fail('Origem não permitida.', 403);
@@ -413,7 +415,8 @@ async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, re
     if (b.newPassword === b.currentPassword) fail('Escolha uma senha diferente da atual.');
     const hash = passwordHash(b.newPassword);
     return await transaction(async () => {
-      await run(`UPDATE ${accountTable} SET password=?,must_change=0 WHERE id=?`, hash, u.id);
+      const result=await run(`UPDATE ${accountTable} SET password=?,must_change=0 WHERE id=? AND status<>'excluido'`, hash, u.id);
+      if(!result.changes)fail('Entre para continuar.',401);
       await run(`DELETE FROM ${sessionTable} WHERE user_id=?`, u.id);
       await accountAudit(u, 'trocar senha', 'usuario', u.id, {},activeUnit);
       const user=await one(`SELECT * FROM ${accountTable} WHERE id=?`,u.id);
@@ -462,16 +465,20 @@ async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, re
   if((path==='/api/profile/photo'||userPhotoPath) && method==='PATCH') {
     if(userPhotoPath&&u.role!=='programador')fail('Somente o Programador pode alterar fotos da equipe.',403);
     const targetId=userPhotoPath?Number(userPhotoPath[1]):u.id;
-    if(!await one(`SELECT id FROM ${accountTable} WHERE id=?`,targetId))fail('Usuário não encontrado.',404);
     const b=await body(req,180000),image=b.image;
     if(image!==null){
       if(typeof image!=='string'||!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(image))fail('Envie uma foto JPEG válida.');
       const bytes=Buffer.from(image.split(',')[1],'base64');
       if(bytes.length>120000||bytes.length<4||bytes[0]!==255||bytes[1]!==216||bytes.at(-2)!==255||bytes.at(-1)!==217)fail('Foto inválida ou maior que 120 KB.');
-      await run(`INSERT INTO ${photoTable}(user_id,image,version) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET image=excluded.image,version=excluded.version`,targetId,image,randomBytes(12).toString('hex'));
-    }else await run(`DELETE FROM ${photoTable} WHERE user_id=?`,targetId);
-    if(userPhotoPath)await accountAudit(u,image===null?'remover foto':'alterar foto','usuario',targetId,{},activeUnit);
-    return {ok:true};
+    }
+    return transaction(async()=>{
+      if(!await one(`SELECT id FROM ${accountTable} WHERE id=? AND status<>'excluido'`,targetId))fail('Usuário não encontrado.',404);
+      if(image!==null){
+        await run(`INSERT INTO ${photoTable}(user_id,image,version) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET image=excluded.image,version=excluded.version`,targetId,image,randomBytes(12).toString('hex'));
+      }else await run(`DELETE FROM ${photoTable} WHERE user_id=?`,targetId);
+      if(userPhotoPath)await accountAudit(u,image===null?'remover foto':'alterar foto','usuario',targetId,{},activeUnit);
+      return {ok:true};
+    });
   }
   if(/^\/api\/profile-photo\/\d+$/.test(path)&&method==='GET'){
     const id=Number(path.split('/').pop());
@@ -737,10 +744,10 @@ async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, re
   if (path === '/api/users' && method === 'GET') {
     if (u.role !== 'programador') fail('Sem permissão.', 403);
     if(concresuperMultiUnit){
-      const records=await query('SELECT id,name,username,role,active,status,must_change,unit_id AS unitId FROM unit_accounts ORDER BY name');
+      const records=await query("SELECT id,name,username,role,active,status,must_change,unit_id AS unitId FROM unit_accounts WHERE status<>'excluido' ORDER BY name");
       return records.filter(account=>account.unitId===activeUnit||canAccessAllUnits(account.role));
     }
-    return await query('SELECT id,name,username,role,active,status,must_change FROM users ORDER BY name');
+    return await query("SELECT id,name,username,role,active,status,must_change FROM users WHERE status<>'excluido' ORDER BY name");
   }
   if (path === '/api/users' && method === 'POST') {
     if (u.role !== 'programador') fail('Sem permissão.', 403);
@@ -761,15 +768,33 @@ async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, re
       };
     });
   }
-  if ((/^\/api\/users\/\d+$/).test(path) && method === 'PATCH') {
+  if (userAccountPath && method === 'DELETE') {
+    if (u.role !== 'programador') fail('Sem permissão.',403);
+    const id=Number(userAccountPath[1]);
+    return transaction(async()=>{
+      const target=await one(`SELECT id,name,username,role,status${concresuperMultiUnit?',unit_id':''} FROM ${accountTable} WHERE id=?`,id);
+      if(!target||(concresuperMultiUnit&&target.unit_id!==activeUnit&&!canAccessAllUnits(target.role)))fail('Usuário não encontrado.',404);
+      if(id===u.id||target.role==='programador')fail('Sua conta de Programador é protegida.',403);
+      if(target.status==='excluido')return {ok:true};
+      // Operational and audit records continue to reference the original account ID.
+      await run(`UPDATE ${accountTable} SET username=?,password=?,active=0,status='excluido',must_change=0 WHERE id=?`,':excluido:'+id,disabledPassword,id);
+      await run(`DELETE FROM ${presenceTable} WHERE session_token IN (SELECT token FROM ${sessionTable} WHERE user_id=?)`,id);
+      await run(`DELETE FROM ${sessionTable} WHERE user_id=?`,id);
+      await run(`DELETE FROM ${photoTable} WHERE user_id=?`,id);
+      await accountAudit(u,'excluir','usuario',id,{name:target.name,username:target.username,role:target.role,unitId:target.unit_id},activeUnit);
+      return {ok:true};
+    });
+  }
+  if (userAccountPath && method === 'PATCH') {
     if (u.role !== 'programador') fail('Sem permissão.', 403);
-    const id = Number(path.split('/').pop()), b = await body(req);
-    const target = await one(`SELECT * FROM ${accountTable} WHERE id=?`, id);
+    const id = Number(userAccountPath[1]), b = await body(req);
+    const target = await one(`SELECT * FROM ${accountTable} WHERE id=? AND status<>'excluido'`, id);
     if (!target) fail('Usuário não encontrado.', 404);
     if(b.action==='rename'){
       const name=text(b.name,'nome',200);
       return transaction(async()=>{
-        const current=await one(`SELECT name FROM ${accountTable} WHERE id=?`,id);
+        const current=await one(`SELECT name FROM ${accountTable} WHERE id=? AND status<>'excluido'`,id);
+        if(!current)fail('Usuário não encontrado.',404);
         if(typeof b.expected_name!=='string'||current.name!==b.expected_name)fail('O nome foi alterado por outra sessão. Atualize a lista e tente novamente.',409);
         if(name!==current.name){await run(`UPDATE ${accountTable} SET name=? WHERE id=?`,name,id);await accountAudit(u,'editar nome','usuario',id,{before:current.name,after:name},activeUnit);}
         return {id,name};
@@ -782,7 +807,8 @@ async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, re
       if (typeof b.password !== 'string' || b.password.length < 8 || b.password.length > 128) fail('Senha temporária: entre 8 e 128 caracteres.');
       const hash = passwordHash(b.password);
       return await transaction(async () => {
-        await run(`UPDATE ${accountTable} SET password=?,must_change=1 WHERE id=?`, hash, id);
+        const result=await run(`UPDATE ${accountTable} SET password=?,must_change=1 WHERE id=? AND status<>'excluido'`, hash, id);
+        if(!result.changes)fail('Usuário não encontrado.',404);
         await run(`DELETE FROM ${sessionTable} WHERE user_id=?`, id);
         await accountAudit(u, 'redefinir senha', 'usuario', id, {},activeUnit);
         return {
@@ -792,8 +818,10 @@ async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, re
     }
     if (!['aprovado', 'bloqueado'].includes(b.status) || !roles.includes(b.role) || b.role === 'programador') fail('Perfil ou situação inválidos.');
     return await transaction(async () => {
-      if(concresuperMultiUnit)await run('UPDATE unit_accounts SET role=?,status=?,unit_id=? WHERE id=?',b.role,b.status,accountUnit(b.unitId,target.unit_id),id);
-      else await run('UPDATE users SET role=?,status=? WHERE id=?', b.role, b.status, id);
+      const result=concresuperMultiUnit
+        ? await run("UPDATE unit_accounts SET role=?,status=?,unit_id=? WHERE id=? AND status<>'excluido'",b.role,b.status,accountUnit(b.unitId,target.unit_id),id)
+        : await run("UPDATE users SET role=?,status=? WHERE id=? AND status<>'excluido'",b.role,b.status,id);
+      if(!result.changes)fail('Usuário não encontrado.',404);
       await run(`DELETE FROM ${sessionTable} WHERE user_id=?`, id);
       await accountAudit(u, 'alterar acesso', 'usuario', id, {
         role: b.role,

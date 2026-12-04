@@ -121,6 +121,58 @@ test('seis unidades mantêm dados e cadastros separados e preservam o acesso do 
   }
 });
 
+test('excluir um usuário encerra o acesso e libera o login sem perder o histórico em outra unidade',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'concretlog-remove-account-'));
+  const server=await start(join(dir,'cascavel.sqlite'),true);
+  try {
+    async function ok(path,options) {
+      const result=await server.request(path,options);
+      assert.equal(result.status,200,JSON.stringify(result.data));
+      return result;
+    }
+    const admin=await ok('/bootstrap',{method:'POST',body:{name:'Programador Teste',username:'programador.teste',password}});
+    const cookie=admin.cookie,username='vendedor.teste';
+    const account={name:'Vendedor original',username,password,role:'vendedor',unitId:'toledo'};
+    const created=await ok('/users',{cookie,unit:'toledo',method:'POST',body:account});
+    const id=created.data.id,path='/users/'+id,day='2027-02-03';
+    await ok('/appointments',{cookie,unit:'toledo',method:'POST',body:{
+      customer:'Concreto Teste',work_name:'Obra Teste',work:'Rua Exemplo, 42',date:day,start:'07:00',duration:60,type:'convencional',
+      planned_volume:20,gravel:'1+0',resistance:'30 MPa',piece:'Laje',seller_id:id
+    }});
+    await ok(path+'/photo',{cookie,unit:'toledo',method:'PATCH',body:{image:photo}});
+    assert.equal((await server.request(path,{cookie,unit:'cascavel',method:'DELETE'})).status,404);
+    assert.equal((await server.request('/users/'+admin.data.user.id,{cookie,unit:'toledo',method:'DELETE'})).status,403);
+
+    await ok(path,{cookie,unit:'toledo',method:'PATCH',body:{role:'vendedor',status:'aprovado',unitId:'marechal'}});
+    const signed=await ok('/login',{method:'POST',body:{username,password,unitId:'marechal'}});
+    const seller=await ok('/change-password',{cookie:signed.cookie,unit:'marechal',method:'POST',body:{currentPassword:password,newPassword:personalPassword}});
+    await ok('/presence',{cookie:seller.cookie,unit:'marechal',method:'POST',body:{client_id:'teste-presenca-1234',online:true}});
+    assert.equal((await server.request(path,{cookie:seller.cookie,unit:'marechal',method:'DELETE'})).status,403);
+
+    const removal={cookie,unit:'marechal',method:'DELETE'};
+    await ok(path,removal);
+    await ok(path,removal);
+    assert.equal((await server.request('/meta',{cookie:seller.cookie,unit:'marechal'})).status,401);
+    assert.equal((await server.request('/login',{method:'POST',body:{username,password:personalPassword,unitId:'marechal'}})).status,401);
+    assert(!(await ok('/users',{cookie,unit:'marechal'})).data.some(user=>user.id===id));
+    assert(!(await ok('/presence',{cookie,unit:'marechal'})).data.users.some(user=>user.id===id));
+    assert.equal((await server.request(path+'/photo',{cookie,unit:'marechal',method:'PATCH',body:{image:photo}})).status,404);
+    assert.equal((await server.request(path,{cookie,unit:'marechal',method:'PATCH',body:{role:'vendedor',status:'aprovado'}})).status,404);
+    const {data:logs}=await ok('/audit',{cookie,unit:'marechal'});
+    assert.equal(logs.filter(row=>row.action==='excluir'&&row.entity==='usuario'&&row.entity_id===id).length,1);
+
+    const replacement=await ok('/users',{cookie,unit:'toledo',method:'POST',body:{...account,name:'Novo vendedor'}});
+    assert.notEqual(replacement.data.id,id);
+    const {data:meta}=await ok('/meta',{cookie,unit:'toledo'});
+    assert.deepEqual(meta.sellers.map(({id,name})=>({id,name})),[{id:replacement.data.id,name:'Novo vendedor'}]);
+    const {data:report}=await ok('/report?from='+day+'&to='+day,{cookie,unit:'toledo'});
+    assert.deepEqual(report.map(({seller_id,seller_name})=>({seller_id,seller_name})),[{seller_id:id,seller_name:account.name}]);
+  } finally {
+    await server.stop();
+    await rm(dir,{recursive:true,force:true});
+  }
+});
+
 test('relatório e indicadores consolidam somente as filiais autorizadas e mantêm a meta de cada uma',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'concretlog-multi-production-'));
   const server=await start(join(dir,'cascavel.sqlite'),true);

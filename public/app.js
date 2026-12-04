@@ -459,8 +459,34 @@ function nextPage() {
   const rows=state.report,date=loadingReportDate(),isTomorrow=date===shift(today(),1);
   return heading(isTomorrow?'Agenda de amanhã':'Agenda de carregamentos',`${fmt(date,{weekday:'long',day:'numeric',month:'long',year:'numeric'})} · ${unitLabel('Cascavel – PR')}`,`<button id="loading-report-date">${icon('calendar')} Outras datas</button>${!isTomorrow?moduleHomeButton('loading-report-tomorrow','Voltar para amanhã'):''}<button id="export">${icon('export')} Exportar CSV</button><button class="primary" id="print">Imprimir programação</button>`)+reportHeader('Programação de carregamentos',fmt(date,{day:'numeric',month:'long',year:'numeric'}))+`<div class="notice no-print">Relatório para preparar os carregamentos. Exportação genérica em CSV; a importação direta depende do formato aceito pelo sistema da concreteira.</div><div class="panel">${reportTotals(rows,{showMissing:false})}<div class="table-wrap"><table><thead><tr><th>HORÁRIO</th><th>CLIENTE / OBRA</th><th>ENTREGA</th><th>CONCRETO</th><th>VOLUME / VIAGENS</th><th>VENDEDOR / OBSERVAÇÕES</th><th>CONTATO</th></tr></thead><tbody>${rows.map(a=>`<tr><td>${a.start}<small>Até ${endTime(a)}</small></td><td><strong>${esc(commercialTitle(a))}</strong>${reportWorkName(a)?`<small>${esc(reportWorkName(a))}</small>`:''}<small>${esc(addressName(a.work))}</small><small>${esc(displayPiece(a.piece))}</small></td><td>${esc(a.pump_name||'Convencional')}</td><td>${esc(displayResistance(a.resistance))}<small>${esc(displayGravel(a.gravel))}</small><small>${esc(displaySlump(a.slump))}</small></td><td>${num(a.planned_volume)} m³<small>${a.trips} viagens previstas</small><small>${CBEstimate.requiredCBs(a)} ${CBEstimate.requiredCBs(a)===1?'CB reservado':'CBs reservados'}</small></td><td>${sellerIdentity(a.seller_id,a.seller_name)}<small>${esc(a.notes||'Sem observações')}</small></td><td class="report-contact">${contactDisplay(a)}</td></tr>`).join('')||'<tr><td colspan="7"><div class="empty">Não há obras programadas para esta data.</div></td></tr>'}</tbody></table></div></div>`+loadingMaintenanceTable();
 }
+function canManageTeamUser(user) {
+  return user && state.user?.role==='programador' && user.id!==state.user.id && user.role!=='programador';
+}
+function teamUserRow(user) {
+  const manageable=canManageTeamUser(user);
+  const removable=state.concresuperProduction&&manageable;
+  const name=esc(user.name);
+  const unitId=user.unitId||user.unit_id;
+  const unitLabel=state.unitOptions?.find(unit=>unit.id===unitId)?.label;
+  const hasPhoto=state.meta.profiles?.some(profile=>profile.id===user.id&&profile.version);
+  return `<div class="list-row${removable?' team-user-removable':''}">
+    <div class="team-member">
+      <button class="team-photo-button" data-user-photo="${user.id}" aria-label="Alterar foto de ${name}" title="Alterar foto de ${name}">${profileAvatar(user.id,user.name)}</button>
+      <div><strong>${name}</strong><small>${esc(user.username)}</small>${unitLabel?`<small>${esc(unitLabel)}</small>`:''}<small class="team-photo-status">${hasPhoto?'Com foto':'Sem foto'}</small></div>
+    </div>
+    <div>
+      <span class="badge">${roleNames[user.role]}</span>
+      <small>${esc(user.status)}${user.must_change?' · senha temporária':''}</small>
+      <div class="actions user-actions">
+        <button data-user-edit-name="${user.id}">${icon('edit')} Editar nome</button>
+        ${manageable?`<button data-user-access="${user.id}">Acesso</button><button data-user-reset="${user.id}">Redefinir senha</button>`:''}
+      </div>
+    </div>
+    ${removable?`<button type="button" class="team-user-remove" data-user-remove="${user.id}" aria-label="Excluir usuário ${name}" title="Excluir usuário ${name}">${icon('trash')}</button>`:''}
+  </div>`;
+}
 function settingsPage() {
-  return heading('Configurações','Cadastros e regras da unidade '+unitLabel('Cascavel – PR')+'.')+`<div class="notice">Perfil Programador · acesso administrativo.${state.unitOptions?.length?'':' Esta primeira versão atende à filial Cascavel. Novas filiais e login compartilhado serão integrados após definir a estrutura do outro sistema.'}</div><div class="settings-grid"><div><div class="panel"><div class="panel-header"><h2>Equipe e acessos</h2><button class="soft" id="new-user">${icon('plus')} Novo usuário</button></div>${state.users.map(u=>`<div class="list-row"><div class="team-member"><button class="team-photo-button" data-user-photo="${u.id}" aria-label="Alterar foto de ${esc(u.name)}" title="Alterar foto de ${esc(u.name)}">${profileAvatar(u.id,u.name)}</button><div><strong>${esc(u.name)}</strong><small>${esc(u.username)}</small>${u.unitId||u.unit_id?`<small>${esc(state.unitOptions?.find(unit=>unit.id===(u.unitId||u.unit_id))?.label||'')}</small>`:''}<small class="team-photo-status">${state.meta.profiles?.some(p=>p.id===u.id&&p.version)?'Com foto':'Sem foto'}</small></div></div><div><span class="badge">${roleNames[u.role]}</span><small>${esc(u.status)}${u.must_change?' · senha temporária':''}</small><div class="actions user-actions"><button data-user-edit-name="${u.id}">${icon('edit')} Editar nome</button>${u.role!=='programador'?`<button data-user-access="${u.id}">Acesso</button><button data-user-reset="${u.id}">Redefinir senha</button>`:''}</div></div></div>`).join('')}</div></div><div>${canLab()?`<div class="panel"><div class="panel-header"><h2>Responsável técnico do laboratório</h2></div><form id="lab-responsible-form" class="settings-form"><label>Responsável técnico<input name="responsible_name" required maxlength="200" value="${esc(state.labPolicy?.responsible_name||'')}"></label><label>CREA<input name="crea" required maxlength="100" value="${esc(state.labPolicy?.crea||'')}"></label><p class="subtitle">Usado automaticamente nos novos laudos. Documentos já emitidos mantêm os dados registrados na emissão.</p><button class="primary" type="submit">Salvar responsável técnico</button></form></div>`:''}<div class="panel"><div class="panel-header"><h2>Regras de agendamento</h2></div><form id="settings-form" class="settings-form"><label>Intervalo mínimo entre obras (minutos)<input type="number" min="0" max="240" name="buffer" value="${state.meta.buffer}" required></label><p class="subtitle">Tempo reservado para deslocamento e preparação da mesma bomba. Alterar esta regra não reorganiza reservas existentes.</p><button class="primary" type="submit">Salvar configuração</button></form></div><div class="panel"><div class="panel-header"><h2>Histórico de alterações</h2><small>Últimas 100 ações</small></div>${state.audit.slice(0,12).map(a=>`<div class="audit-item"><strong>${esc(a.user_name)}</strong> · ${esc(a.action)} ${esc(a.entity)} #${a.entity_id}<br><small>${esc(a.created_at)} UTC</small></div>`).join('')||'<div class="empty">Nenhuma alteração registrada.</div>'}</div></div></div>`;
+  return heading('Configurações','Cadastros e regras da unidade '+unitLabel('Cascavel – PR')+'.')+`<div class="notice">Perfil Programador · acesso administrativo.${state.unitOptions?.length?'':' Esta primeira versão atende à filial Cascavel. Novas filiais e login compartilhado serão integrados após definir a estrutura do outro sistema.'}</div><div class="settings-grid"><div><div class="panel"><div class="panel-header"><h2>Equipe e acessos</h2><button class="soft" id="new-user">${icon('plus')} Novo usuário</button></div>${state.users.map(teamUserRow).join('')}</div></div><div>${canLab()?`<div class="panel"><div class="panel-header"><h2>Responsável técnico do laboratório</h2></div><form id="lab-responsible-form" class="settings-form"><label>Responsável técnico<input name="responsible_name" required maxlength="200" value="${esc(state.labPolicy?.responsible_name||'')}"></label><label>CREA<input name="crea" required maxlength="100" value="${esc(state.labPolicy?.crea||'')}"></label><p class="subtitle">Usado automaticamente nos novos laudos. Documentos já emitidos mantêm os dados registrados na emissão.</p><button class="primary" type="submit">Salvar responsável técnico</button></form></div>`:''}<div class="panel"><div class="panel-header"><h2>Regras de agendamento</h2></div><form id="settings-form" class="settings-form"><label>Intervalo mínimo entre obras (minutos)<input type="number" min="0" max="240" name="buffer" value="${state.meta.buffer}" required></label><p class="subtitle">Tempo reservado para deslocamento e preparação da mesma bomba. Alterar esta regra não reorganiza reservas existentes.</p><button class="primary" type="submit">Salvar configuração</button></form></div><div class="panel"><div class="panel-header"><h2>Histórico de alterações</h2><small>Últimas 100 ações</small></div>${state.audit.slice(0,12).map(a=>`<div class="audit-item"><strong>${esc(a.user_name)}</strong> · ${esc(a.action)} ${esc(a.entity)} #${a.entity_id}<br><small>${esc(a.created_at)} UTC</small></div>`).join('')||'<div class="empty">Nenhuma alteração registrada.</div>'}</div></div></div>`;
 }
 function bindShell() {
   $$('[data-unit-switcher]').forEach(bindUnitSwitcher);
@@ -517,6 +543,7 @@ function bindPage() {
   $$('[data-user-edit-name]').forEach(b=>b.onclick=()=>editUserName(Number(b.dataset.userEditName)));
   $$('[data-user-access]').forEach(b=>b.onclick=()=>userAccess(Number(b.dataset.userAccess)));
   $$('[data-user-reset]').forEach(b=>b.onclick=()=>resetUserPassword(Number(b.dataset.userReset)));
+  $$('[data-user-remove]').forEach(b=>b.onclick=()=>removeTeamUser(Number(b.dataset.userRemove)));
   if($('#new-pump'))$('#new-pump').onclick=pumpForm;
   $$('[data-maintenance]').forEach(b=>b.onclick=async()=>{const p=state.meta.pumps.find(p=>p.id===Number(b.dataset.maintenance));if(!confirm(p.maintenance?'Liberar esta bomba para novos agendamentos?':'Colocar em manutenção? Reservas existentes não serão canceladas; revise a agenda.'))return;try{await api('/pumps/'+p.id,{method:'PATCH',body:JSON.stringify({maintenance:!p.maintenance})});await refresh();}catch(e){toast(e.message,true);}});
   if($('#lab-responsible-form'))$('#lab-responsible-form').onsubmit=async e=>{e.preventDefault();const button=$('[type=submit]',e.target);button.disabled=true;try{await api('/laboratory/policy',{method:'PATCH',body:JSON.stringify(Object.fromEntries(new FormData(e.target)))});toast('Responsável técnico salvo.');await refresh();}catch(error){toast(error.message,true);button.disabled=false;}};
@@ -576,6 +603,21 @@ function userAccess(id) {
   const user=state.users.find(u=>u.id===id);
   const roles=assignableRoles();
   dialog('Acesso de '+user.name,'Aprovar, bloquear ou ajustar o perfil',`<form><div class="form-grid"><label>Perfil<select name="role" required>${roles.some(([role])=>role===user.role)?'':'<option value="" disabled selected>Selecione um perfil</option>'}${roles.map(([r,n])=>`<option value="${r}" ${r===user.role?'selected':''}>${n}</option>`).join('')}</select></label>${unitField(state.unitOptions,user.unitId||user.unit_id||null)}<label>Situação<select name="status"><option value="aprovado">Aprovado</option><option value="bloqueado" ${user.status==='bloqueado'?'selected':''}>Bloqueado</option></select></label></div>${footer('Salvar acesso')}</form>`,async data=>{await api('/users/'+id,{method:'PATCH',body:JSON.stringify(data)});modal.close();toast('Acesso atualizado.');await refresh();});
+}
+function removeTeamUser(id) {
+  const user=state.users.find(account=>account.id===id);
+  if(!state.concresuperProduction||!canManageTeamUser(user))return;
+  dialog('Excluir usuário',user.name+' · '+user.username,
+    `<form id="remove-team-user-form"><p>A exclusão encerra o acesso dessa conta ao sistema.</p>${footer('Confirmar exclusão')}</form>`,
+    async ()=>{
+      await api('/users/'+id,{method:'DELETE'});
+      state.users=state.users.filter(account=>account.id!==id);
+      modal.close();
+      if(state.page==='settings')render();
+      toast('Usuário excluído.');
+      await refresh();
+    }
+  );
 }
 function resetUserPassword(id) {
   const user=state.users.find(u=>u.id===id);

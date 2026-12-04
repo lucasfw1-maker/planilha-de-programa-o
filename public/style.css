@@ -172,3 +172,34 @@
 @media(max-width:760px){
   .report-document-title-multi{align-items:flex-start;flex-direction:column}
 }
+
+.team-user-removable {
+  position: relative;
+  padding-right: 47px;
+}
+.team-user-remove {
+  position: absolute;
+  top: 8px;
+  right: 9px;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+.team-user-remove svg {
+  width: 15px;
+  height: 15px;
+}
+.team-user-remove:hover, .team-user-remove:focus-visible {
+  color: #a13232;
+  background: #fff0f0;
+}
+#remove-team-user-form button[type=submit] {
+  background: #a13232;
+  border-color: #a13232;
+}
+#remove-team-user-form button[type=submit]:hover {
+  background: #862929;
+}

@@ -10,7 +10,7 @@ const migrationKey = 'unit_accounts_initialized_v1';
 const revisionKey = 'unit_accounts_revision';
 const projectionKey = 'unit_accounts_projection_v1';
 // A valid hash format keeps legacy authentication from throwing when the feature is switched off.
-const shadowPassword = '0'.repeat(32) + ':' + '0'.repeat(128);
+export const disabledPassword = '0'.repeat(32) + ':' + '0'.repeat(128);
 let initialization;
 
 export async function initializeUnitAccounts() {
@@ -109,7 +109,7 @@ async function readProjectionSnapshot(unitId) {
   const revision = rows[0]?.revision;
   if (!Number.isSafeInteger(revision) || revision < 0) throw new Error('Revisão de contas indisponível.');
   const accounts = rows
-    .filter(row => row.id !== null && (canAccessAllUnits(row.role) || row.unit_id === unitId))
+    .filter(row => row.id !== null && (row.status === 'excluido' || canAccessAllUnits(row.role) || row.unit_id === unitId))
     .map(({id,name,username,role,active,status,must_change}) => [id,name,username,role,active,status,must_change]);
   const fingerprint = createHash('sha256').update(JSON.stringify(accounts)).digest('hex');
   return {revision, accounts, fingerprint};
@@ -157,14 +157,16 @@ export async function syncUnitAccounts(unitId,session) {
           WHERE (active<>0 OR status<>'bloqueado')
           AND id NOT IN (SELECT value FROM json_each(?))`, JSON.stringify(accounts.map(([id]) => id)));
         for (const [id,name,username,role,active,status,mustChange] of accounts) {
+          // Update removed accounts wherever they already have history, and free their old login.
           await run(`INSERT INTO users (id,name,username,password,role,active,status,must_change)
-            VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+            SELECT ?,?,?,?,?,?,?,? WHERE ?<>'excluido' OR EXISTS (SELECT 1 FROM users WHERE id=?)
+            ON CONFLICT(id) DO UPDATE SET
               name=excluded.name,username=excluded.username,role=excluded.role,
               active=excluded.active,status=excluded.status,must_change=excluded.must_change
             WHERE users.name IS NOT excluded.name OR users.username IS NOT excluded.username
               OR users.role IS NOT excluded.role OR users.active IS NOT excluded.active
               OR users.status IS NOT excluded.status OR users.must_change IS NOT excluded.must_change`,
-          id,name,username,shadowPassword,role,active,status,mustChange);
+            id,name,username,disabledPassword,role,active,status,mustChange,status,id);
         }
       }
       await run(`INSERT INTO settings (key,value) VALUES (?,?)
