@@ -4,6 +4,8 @@ import {spawn} from 'node:child_process';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
+import {createClient} from '@libsql/client';
+import {migrateShiftRoster} from '../shift-roster-migration.mjs';
 import {shiftDay,shiftStepTime} from '../shift-roster.mjs';
 const dir=mkdtempSync(join(tmpdir(),'shift-tests-')),password='Escala-Teste-2026!',today=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()),add=(d,n)=>new Date(Date.parse(d+'T12:00:00Z')+n*86400000).toISOString().slice(0,10),day=add(today,1);let server,base,admin,logistics,manager,director,maintenance,seller,engineering,lab,driver1,driver2,op,helper,extra,crew,crew2,cb1,cb2,cbOther,pump,pump2,work,job,scheduleId;
 async function req(path,cookie=admin,method='GET',data){const response=await fetch(base+'/api'+path,{method,headers:{...(cookie?{cookie}:{}),...(data?{'Content-Type':'application/json'}:{})},body:data?JSON.stringify(data):undefined});return {status:response.status,body:await response.json(),cookie:response.headers.get('set-cookie')?.split(';')[0]};}
@@ -56,6 +58,67 @@ test('seleciona operador e ajudante individualmente sem exigir cadastro manual d
  const saved=await ok('/shifts','POST',scale(date,{kind:'bomba',drivers:[],pumps:[{pump_id:pump2,operator_id:op,helper_id:helper,extra_id:extra,time:'07:00'}]}));assert.equal(saved.pumps[0].operator_name,'Carlos Operador');assert.equal(saved.pumps[0].helper_name,'Daniel Ajudante');assert.equal(saved.pumps[0].extra_name,'Eduardo Apoio');
  const updated=await ok('/shifts','POST',scale(date,{kind:'bomba',expected_revision:1,drivers:[],pumps:[{pump_id:pump2,operator_id:op,helper_id:helper,extra_id:null,time:'07:00'}]}));assert.equal(updated.pumps[0].extra_id,null);assert.equal((await ok('/shifts/'+saved.id+'?kind=bomba&version=1')).pumps[0].extra_name,'Eduardo Apoio');
  assert.equal((await req('/shifts',admin,'POST',scale(add(date,1),{kind:'bomba',drivers:[],pumps:[{pump_id:pump2,operator_id:helper,helper_id:op,time:'07:00'}]}))).status,400);
+});
+
+test('BL aceita operador sem ajudante na composição habitual e na escala, inclusive em duas bombas',async()=>{
+ const date=add(day,34),secondOperator=(await ok('/shifts/workers','POST',{name:'Operador da segunda lança',role:'operador'})).id;
+ const bm=(await ok('/pumps','POST',{name:'BM 34',branch:'pacaembu'})).id;
+ const solo={operator_id:op,helper_id:null};
+ await ok('/shifts/pump-defaults/'+pump,'POST',solo);
+ const registry=await ok('/shifts/registries');
+ const crewId=registry.pump_defaults.find(row=>row.pump_id===pump).crew_id;
+ const soloCrew=registry.crews.find(row=>row.id===crewId);
+ assert.equal(soloCrew.helper_id,null);
+ assert.equal(soloCrew.available,true);
+ await ok('/shifts/pump-defaults/'+pump,'POST',{crew_id:crewId});
+ for(const composition of [solo,{crew_id:crewId}]){
+  const result=await req('/shifts/pump-defaults/'+bm,admin,'POST',composition);
+  assert.equal(result.status,400);
+  assert.match(result.body.error,/ajudante/);
+  assert.equal((await req('/shifts',admin,'POST',scale(date,{kind:'bomba',drivers:[],pumps:[{pump_id:bm,time:'07:00',...composition}]}))).status,400);
+ }
+ const invalidExtra=await req('/shifts/pump-defaults/'+pump,admin,'POST',{...solo,extra_id:op});
+ assert.equal(invalidExtra.status,400);
+ const saved=await ok('/shifts','POST',scale(date,{kind:'bomba',drivers:[],pumps:[
+  {pump_id:pump,crew_id:crewId,time:'07:00'},
+  {pump_id:pump2,operator_id:secondOperator,time:'07:10',extra_id:helper}
+ ]}));
+ const report=await ok('/shifts/'+saved.id+'?kind=bomba');
+ assert.deepEqual(report.pumps.map(row=>[row.operator_id,row.helper_id,row.helper_name,row.extra_id]),[[op,null,'',null],[secondOperator,null,'',helper]]);
+ const oldReport=await ok('/shifts/'+scheduleId+'?kind=bomba&version=1');
+ assert.equal(oldReport.pumps[0].helper_name,'Daniel Ajudante');
+});
+
+test('migra composições antigas com ajudante obrigatório preservando IDs e vínculos',async()=>{
+ const client=createClient({url:'file::memory:'});
+ try{
+  await client.executeMultiple(`PRAGMA foreign_keys=ON;
+   CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+   INSERT INTO settings VALUES('shift_roster_v1','1');
+   CREATE TABLE users(id INTEGER PRIMARY KEY);
+   CREATE TABLE pumps(id INTEGER PRIMARY KEY);
+   CREATE TABLE shift_workers(id INTEGER PRIMARY KEY);
+   CREATE TABLE shift_crews(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,name_key TEXT NOT NULL UNIQUE,
+    operator_id INTEGER NOT NULL REFERENCES shift_workers(id),helper_id INTEGER NOT NULL REFERENCES shift_workers(id),
+    extra_id INTEGER REFERENCES shift_workers(id),active INTEGER NOT NULL DEFAULT 1,revision INTEGER NOT NULL DEFAULT 0,
+    created_by INTEGER NOT NULL REFERENCES users(id));
+   CREATE TABLE shift_pump_defaults(pump_id INTEGER PRIMARY KEY REFERENCES pumps(id),crew_id INTEGER NOT NULL REFERENCES shift_crews(id),
+    updated_by INTEGER NOT NULL REFERENCES users(id),updated_at TEXT NOT NULL,effective_date TEXT NOT NULL DEFAULT '');
+   INSERT INTO users VALUES(1);
+   INSERT INTO pumps VALUES(1);
+   INSERT INTO shift_workers VALUES(1),(2);
+   INSERT INTO shift_crews VALUES(5,'Equipe antiga','equipe antiga',1,2,NULL,1,3,1);
+   UPDATE sqlite_sequence SET seq=41 WHERE name='shift_crews';
+   INSERT INTO shift_pump_defaults VALUES(1,5,1,'2026-10-01T10:00:00Z','2026-10-01');`);
+  await migrateShiftRoster(client);
+  await migrateShiftRoster(client);
+  assert.deepEqual(Array.from((await client.execute('SELECT id,helper_id,revision FROM shift_crews')).rows[0]),[5,2,3]);
+  assert.deepEqual(Array.from((await client.execute('SELECT crew_id,effective_date FROM shift_pump_defaults')).rows[0]),[5,'2026-10-01']);
+  assert.equal((await client.execute('PRAGMA foreign_key_check')).rows.length,0);
+  const created=await client.execute("INSERT INTO shift_crews(name,name_key,operator_id,created_by) VALUES('Só operador','so operador',1,1)");
+  assert.equal(Number(created.lastInsertRowid),42);
+  await assert.rejects(client.execute('UPDATE shift_pump_defaults SET crew_id=999'));
+ }finally{client.close();}
 });
 
 

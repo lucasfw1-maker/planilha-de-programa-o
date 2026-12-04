@@ -31,22 +31,70 @@ export async function shiftAvailability(date,branch,kind=null,all=false){
  const data={date,branch,kind,cbs:cbs.map(c=>decorate(c,'cb')),pumps:pumps.map(p=>decorate(p,'bomba')),works:works.map(w=>({...w,customer:customerName(w.customer)})),saved_id:projected?saved.id:null,saved_revision:projected?.revision||0};
  return {...data,version:createHash('sha256').update(JSON.stringify(data)).digest('hex')};
 }
-async function registries(){const [drivers,workers,crews,pump_defaults]=await Promise.all([query('SELECT id,name,active FROM lab_drivers ORDER BY name'),query('SELECT * FROM shift_workers ORDER BY name'),query('SELECT c.*,o.name operator_name,o.active operator_active,o.role operator_role,h.name helper_name,h.active helper_active,h.role helper_role,e.name extra_name,e.active extra_active FROM shift_crews c JOIN shift_workers o ON o.id=c.operator_id JOIN shift_workers h ON h.id=c.helper_id LEFT JOIN shift_workers e ON e.id=c.extra_id ORDER BY c.name'),query('SELECT * FROM shift_pump_defaults')]);return {drivers,workers,pump_defaults,crews:crews.map(c=>({...c,available:!!c.active&&!!c.operator_active&&!!c.helper_active&&['operador','ambos'].includes(c.operator_role)&&['ajudante','ambos'].includes(c.helper_role)&&(!c.extra_id||!!c.extra_active)}))};}
+async function registries(){
+ const [drivers,workers,crews,pump_defaults]=await Promise.all([
+  query('SELECT id,name,active FROM lab_drivers ORDER BY name'),query('SELECT * FROM shift_workers ORDER BY name'),
+  query(`SELECT c.*,o.name operator_name,o.active operator_active,o.role operator_role,
+   h.name helper_name,h.active helper_active,h.role helper_role,e.name extra_name,e.active extra_active
+   FROM shift_crews c JOIN shift_workers o ON o.id=c.operator_id
+   LEFT JOIN shift_workers h ON h.id=c.helper_id LEFT JOIN shift_workers e ON e.id=c.extra_id ORDER BY c.name`),
+  query('SELECT * FROM shift_pump_defaults')
+ ]);
+ return {drivers,workers,pump_defaults,crews:crews.map(c=>({...c,available:!!c.active&&!!c.operator_active&&['operador','ambos'].includes(c.operator_role)
+  &&(!c.helper_id||!!c.helper_active&&['ajudante','ambos'].includes(c.helper_role))&&(!c.extra_id||!!c.extra_active)}))};
+}
 async function context(date,branch,kind=null,all=false){const [available,people,saved,usage,fallback]=await Promise.all([shiftAvailability(date,branch,kind,all),registries(),one('SELECT * FROM shift_schedules WHERE date=? AND branch=?',date,branch),query('SELECT a.driver_id,a.cb_id,COUNT(*) uses,MAX(s.date) last_used FROM shift_driver_assignments a JOIN shift_schedules s ON s.id=a.schedule_id JOIN maintenance_cbs c ON c.id=a.cb_id WHERE (?=1 OR (s.branch=? AND c.branch=s.branch)) AND s.date<? AND c.active=1 GROUP BY a.driver_id,a.cb_id ORDER BY uses DESC,last_used DESC,a.cb_id',all?1:0,branch,date),query('SELECT s.driver_id,s.cb_id,COUNT(*) uses,MAX(s.molded_on) last_used FROM lab_samples s JOIN maintenance_cbs c ON c.id=s.cb_id WHERE (?=1 OR c.branch=?) AND c.active=1 AND s.driver_id IS NOT NULL AND s.molded_on<? GROUP BY s.driver_id,s.cb_id ORDER BY uses DESC,last_used DESC,s.cb_id',all?1:0,branch,date)]);const defaults={};for(const row of [...usage,...fallback])if(defaults[row.driver_id]===undefined)defaults[row.driver_id]=row.cb_id;const projected=saved?projectShift(JSON.parse(saved.snapshot_json),kind,saved.revision):null;return {...available,...people,driver_defaults:defaults,saved:projected?{id:saved.id,...projected}:null};}
-async function crewFields(b){const operator_id=id(b.operator_id),helper_id=id(b.helper_id),extra_id=id(b.extra_id,true);if(new Set([operator_id,helper_id,...(extra_id?[extra_id]:[])]).size!==(extra_id?3:2))fail('Escolha pessoas diferentes para cada função.');const rows=await query('SELECT * FROM shift_workers WHERE id IN (?,?,?)',operator_id,helper_id,extra_id);const o=rows.find(r=>r.id===operator_id),h=rows.find(r=>r.id===helper_id),e=rows.find(r=>r.id===extra_id);if(!o?.active||!['operador','ambos'].includes(o.role))fail('Selecione um operador ativo.');if(!h?.active||!['ajudante','ambos'].includes(h.role))fail('Selecione um ajudante ativo.');if(extra_id&&!e?.active)fail('Selecione uma terceira pessoa ativa.');return {operator_id,helper_id,extra_id};}
+const pumpHelperOptional=pump=>/^\s*BL(?=\d|\s|[-.•]|$)/i.test(pump.name);
+async function crewFields(b,helperOptional=false){
+ const operator_id=id(b.operator_id),helper_id=id(b.helper_id,true),extra_id=id(b.extra_id,true);
+ if(!helper_id&&!helperOptional)fail('Selecione um ajudante de bomba.');
+ const people=[operator_id,helper_id,extra_id].filter(Boolean);
+ if(new Set(people).size!==people.length)fail('Escolha pessoas diferentes para cada função.');
+ const rows=await query('SELECT * FROM shift_workers WHERE id IN (?,?,?)',operator_id,helper_id,extra_id);
+ const operator=rows.find(r=>r.id===operator_id),helper=rows.find(r=>r.id===helper_id),extra=rows.find(r=>r.id===extra_id);
+ if(!operator?.active||!['operador','ambos'].includes(operator.role))fail('Selecione um operador ativo.');
+ if(helper_id&&(!helper?.active||!['ajudante','ambos'].includes(helper.role)))fail('Selecione um ajudante ativo.');
+ if(extra_id&&!extra?.active)fail('Selecione uma terceira pessoa ativa.');
+ return {operator_id,helper_id,extra_id};
+}
 async function individualCrew(row,pump,people,u){
- const fields=await crewFields(row),existing=people.crews.find(c=>c.available&&c.operator_id===fields.operator_id&&c.helper_id===fields.helper_id&&(c.extra_id||null)===(fields.extra_id||null));
+ const fields=await crewFields(row,pumpHelperOptional(pump)),existing=people.crews.find(c=>c.available&&c.operator_id===fields.operator_id&&c.helper_id===fields.helper_id&&(c.extra_id||null)===(fields.extra_id||null));
  if(existing)return existing;
  let name='Equipe da '+pump.name,suffix=1;while(await one('SELECT id FROM shift_crews WHERE name_key=?',customerKey(name)))name='Equipe da '+pump.name+' · '+(++suffix);
  const crewId=Number((await run('INSERT INTO shift_crews(name,name_key,operator_id,helper_id,extra_id,active,created_by) VALUES(?,?,?,?,?,1,?)',name,customerKey(name),fields.operator_id,fields.helper_id,fields.extra_id,u.id)).lastInsertRowid);
- const crew={id:crewId,name,...fields,active:1,available:true,operator_name:people.workers.find(w=>w.id===fields.operator_id).name,helper_name:people.workers.find(w=>w.id===fields.helper_id).name,extra_name:people.workers.find(w=>w.id===fields.extra_id)?.name||''};people.crews.push(crew);return crew;
+ const crew={id:crewId,name,...fields,active:1,available:true,operator_name:people.workers.find(w=>w.id===fields.operator_id).name,helper_name:people.workers.find(w=>w.id===fields.helper_id)?.name||'',extra_name:people.workers.find(w=>w.id===fields.extra_id)?.name||''};people.crews.push(crew);return crew;
 }
 async function buildSnapshot(b,u){
  const date=shiftDay(b.date),branch=checkBranch(b.branch),[availability,people]=await Promise.all([shiftAvailability(date,branch,null,b.all_equipment===true),registries()]);
  if(!Array.isArray(b.drivers)||!Array.isArray(b.pumps)||b.drivers.length>300||b.pumps.length>100)fail('Confira os motoristas e as bombas da escala.');if(!b.drivers.length&&!b.pumps.length)fail('Inclua ao menos um motorista ou uma equipe na escala.');
  const driverIds=new Set(),cbIds=new Set(),pumpIds=new Set(),personIds=new Set();
  const drivers=b.drivers.map(row=>{if(!row||typeof row!=='object')fail('Motorista inválido.');const driverId=id(row.driver_id),driver=people.drivers.find(d=>d.id===driverId&&d.active===1);if(!driver)fail('Selecione motoristas ativos.');if(driverIds.has(driverId))fail('O motorista aparece mais de uma vez na escala.');driverIds.add(driverId);const cbId=id(row.cb_id,true),cb=cbId?availability.cbs.find(c=>c.id===cbId):null;if(cbId&&(!cb||!cb.available))fail((cb?.code||'O CB selecionado')+' está em manutenção, inativo ou fora da filial. Escolha outro CB ou Sem CB.',409);if(cbId&&cbIds.has(cbId))fail('O '+cb.code+' foi escalado para mais de um motorista.',409);if(cbId)cbIds.add(cbId);return {driver_id:driverId,driver_name:driver.name,cb_id:cbId,cb_code:cb?.code||'Sem CB',cb_plate:cb?.plate||'',time:time(row.time),manual_time:row.manual_time===true,notes:text(row.notes,'a observação do motorista',1000,true)};});
- const pumps=[];for(const row of b.pumps){if(!row||typeof row!=='object')fail('Bomba inválida.');const pumpId=id(row.pump_id),pump=availability.pumps.find(p=>p.id===pumpId);if(!pump?.available)fail((pump?.name||'A bomba selecionada')+' está em manutenção, inativa ou fora da filial.',409);if(pumpIds.has(pumpId))fail('A bomba aparece mais de uma vez na escala.');pumpIds.add(pumpId);const crew=Object.hasOwn(row,'operator_id')||Object.hasOwn(row,'helper_id')?await individualCrew(row,pump,people,u):people.crews.find(c=>c.id===id(row.crew_id)&&c.available),crewId=crew?.id;if(!crew)fail('Selecione uma equipe ativa para '+pump.name+'.');for(const person of [crew.operator_id,crew.helper_id,...(crew.extra_id?[crew.extra_id]:[])]){if(personIds.has(person))fail('Uma pessoa foi escalada em mais de uma equipe de bomba.',409);personIds.add(person);}const workId=id(row.appointment_id,true),work=workId?availability.works.find(w=>w.id===workId&&w.pump_id===pumpId):null;if(workId&&!work)fail('A obra de início deve começar antes de 12h e pertencer à bomba e data escolhidas. Atualize a lista.',409);if(time(row.time)>='12:00')fail('A escala de bombas considera somente o período da manhã, antes de 12h.');pumps.push({pump_id:pumpId,pump_name:pump.name,pump_plate:pump.plate,crew_id:crewId,crew_name:crew.name,operator_id:crew.operator_id,operator_name:crew.operator_name,helper_id:crew.helper_id,helper_name:crew.helper_name,extra_id:crew.extra_id,extra_name:crew.extra_name||'',time:time(row.time),appointment_id:workId,customer:work?.customer||'',seller_id:work?.seller_id||null,seller_name:work?.seller_name||'',work_name:work?.work_name||'',address:work?.work||'',appointment_time:work?.start||'',notes:text(row.notes,'a observação da bomba',1000,true)});}
+ const pumps=[];
+ for(const row of b.pumps){
+  if(!row||typeof row!=='object')fail('Bomba inválida.');
+  const pumpId=id(row.pump_id),pump=availability.pumps.find(p=>p.id===pumpId);
+  if(!pump?.available)fail((pump?.name||'A bomba selecionada')+' está em manutenção, inativa ou fora da filial.',409);
+  if(pumpIds.has(pumpId))fail('A bomba aparece mais de uma vez na escala.');
+  pumpIds.add(pumpId);
+  const crew=Object.hasOwn(row,'operator_id')||Object.hasOwn(row,'helper_id')
+   ?await individualCrew(row,pump,people,u)
+   :people.crews.find(c=>c.id===id(row.crew_id)&&c.available);
+  if(!crew)fail('Selecione uma equipe ativa para '+pump.name+'.');
+  if(!crew.helper_id&&!pumpHelperOptional(pump))fail('Selecione um ajudante de bomba para '+pump.name+'.');
+  for(const person of [crew.operator_id,crew.helper_id,crew.extra_id].filter(Boolean)){
+   if(personIds.has(person))fail('Uma pessoa foi escalada em mais de uma equipe de bomba.',409);
+   personIds.add(person);
+  }
+  const workId=id(row.appointment_id,true),work=workId?availability.works.find(w=>w.id===workId&&w.pump_id===pumpId):null;
+  if(workId&&!work)fail('A obra de início deve começar antes de 12h e pertencer à bomba e data escolhidas. Atualize a lista.',409);
+  const start=time(row.time);
+  if(start>='12:00')fail('A escala de bombas considera somente o período da manhã, antes de 12h.');
+  pumps.push({pump_id:pumpId,pump_name:pump.name,pump_plate:pump.plate,crew_id:crew.id,crew_name:crew.name,
+   operator_id:crew.operator_id,operator_name:crew.operator_name,helper_id:crew.helper_id,helper_name:crew.helper_name||'',
+   extra_id:crew.extra_id,extra_name:crew.extra_name||'',time:start,appointment_id:workId,customer:work?.customer||'',
+   seller_id:work?.seller_id||null,seller_name:work?.seller_name||'',work_name:work?.work_name||'',address:work?.work||'',
+   appointment_time:work?.start||'',notes:text(row.notes,'a observação da bomba',1000,true)});
+ }
  const others=await query('SELECT branch,snapshot_json FROM shift_schedules WHERE date=? AND branch<>?',date,branch);for(const other of others){const saved=JSON.parse(other.snapshot_json);if(saved.drivers.some(r=>r.cb_id&&cbIds.has(r.cb_id)))fail('Um CB já está escalado em outro documento nesta data.',409);if(saved.pumps.some(r=>pumpIds.has(r.pump_id)))fail('Uma bomba já está escalada em outro documento nesta data.',409);if(saved.drivers.some(r=>driverIds.has(r.driver_id)))fail('Um motorista já está escalado na outra filial nesta data.',409);for(const r of saved.pumps)if([r.operator_id,r.helper_id,r.extra_id].filter(Boolean).some(v=>personIds.has(v)))fail('Um integrante já está escalado em bomba da outra filial nesta data.',409);}
  return {date,branch,all_equipment:b.all_equipment===true,base_time:time(b.base_time||'07:00'),drivers,pumps,notes:text(b.notes,'as observações gerais',2000,true),generated_by:u.name,generated_by_id:u.id,generated_at:new Date().toISOString()};
 }
@@ -62,8 +110,23 @@ export async function shiftRosterApi({path,method,url,u,body}){
  const worker=route.match(/^\/workers\/(\d+)$/);
  if((route==='/workers'&&method==='POST')||(worker&&method==='PATCH')){const b=await body(),name=text(b.name,'o nome da pessoa'),role=text(b.role,'a função'),key=customerKey(name);if(!['operador','ajudante','ambos'].includes(role))fail('Escolha Operador, Ajudante ou Ambas as funções.');return transaction(async()=>{const old=worker?await one('SELECT * FROM shift_workers WHERE id=?',id(worker[1])):null;if(worker&&!old)fail('Pessoa não encontrada.',404);if(old)revision(b,old);if(await one('SELECT id FROM shift_workers WHERE name_key=? AND id<>?',key,old?.id||0))fail('Pessoa já cadastrada.',409);const active=flag(b.active);let workerId=old?.id;if(workerId)await run('UPDATE shift_workers SET name=?,name_key=?,role=?,active=?,revision=revision+1 WHERE id=?',name,key,role,active,workerId);else workerId=Number((await run('INSERT INTO shift_workers(name,name_key,role,active,created_by) VALUES(?,?,?,?,?)',name,key,role,active,u.id)).lastInsertRowid);await audit(u,old?'editar integrante':'cadastrar integrante',workerId,{before:old,after:{name,role,active}});return {id:workerId};});}
  const crew=route.match(/^\/crews\/(\d+)$/);
- if((route==='/crews'&&method==='POST')||(crew&&method==='PATCH')){const b=await body(),name=text(b.name,'o nome da equipe'),key=customerKey(name);return transaction(async()=>{const old=crew?await one('SELECT * FROM shift_crews WHERE id=?',id(crew[1])):null;if(crew&&!old)fail('Equipe não encontrada.',404);if(old)revision(b,old);const active=flag(b.active),fields=!active&&old?{operator_id:old.operator_id,helper_id:old.helper_id,extra_id:old.extra_id}:await crewFields(b);if(await one('SELECT id FROM shift_crews WHERE name_key=? AND id<>?',key,old?.id||0))fail('Equipe já cadastrada.',409);let crewId=old?.id;if(crewId)await run('UPDATE shift_crews SET name=?,name_key=?,operator_id=?,helper_id=?,extra_id=?,active=?,revision=revision+1 WHERE id=?',name,key,fields.operator_id,fields.helper_id,fields.extra_id,active,crewId);else crewId=Number((await run('INSERT INTO shift_crews(name,name_key,operator_id,helper_id,extra_id,active,created_by) VALUES(?,?,?,?,?,?,?)',name,key,fields.operator_id,fields.helper_id,fields.extra_id,active,u.id)).lastInsertRowid);await audit(u,old?'editar equipe':'cadastrar equipe',crewId,{before:old,after:{name,...fields,active}});return {id:crewId};});}
- const pumpDefault=route.match(/^\/pump-defaults\/(\d+)$/);if(pumpDefault&&method==='POST'){const b=await body();return transaction(async()=>{const pump=await one('SELECT * FROM pumps WHERE id=?',id(pumpDefault[1]));if(!pump?.active)fail('Selecione uma bomba ativa.');const crew=Object.hasOwn(b,'operator_id')||Object.hasOwn(b,'helper_id')?await individualCrew(b,pump,await registries(),u):await one('SELECT * FROM shift_crews WHERE id=? AND active=1',id(b.crew_id));if(!crew)fail('Selecione uma equipe ativa.');await crewFields(crew);await run('INSERT INTO shift_pump_defaults(pump_id,crew_id,updated_by,updated_at,effective_date) VALUES(?,?,?,?,?) ON CONFLICT(pump_id) DO UPDATE SET crew_id=excluded.crew_id,updated_by=excluded.updated_by,updated_at=excluded.updated_at,effective_date=excluded.effective_date',pump.id,crew.id,u.id,new Date().toISOString(),localToday());await audit(u,'definir equipe padrão',pump.id,{crew_id:crew.id});return {ok:true};});}
+ if((route==='/crews'&&method==='POST')||(crew&&method==='PATCH')){const b=await body(),name=text(b.name,'o nome da equipe'),key=customerKey(name);return transaction(async()=>{const old=crew?await one('SELECT * FROM shift_crews WHERE id=?',id(crew[1])):null;if(crew&&!old)fail('Equipe não encontrada.',404);if(old)revision(b,old);const active=flag(b.active),fields=!active&&old?{operator_id:old.operator_id,helper_id:old.helper_id,extra_id:old.extra_id}:await crewFields(b,old?.helper_id===null);if(await one('SELECT id FROM shift_crews WHERE name_key=? AND id<>?',key,old?.id||0))fail('Equipe já cadastrada.',409);let crewId=old?.id;if(crewId)await run('UPDATE shift_crews SET name=?,name_key=?,operator_id=?,helper_id=?,extra_id=?,active=?,revision=revision+1 WHERE id=?',name,key,fields.operator_id,fields.helper_id,fields.extra_id,active,crewId);else crewId=Number((await run('INSERT INTO shift_crews(name,name_key,operator_id,helper_id,extra_id,active,created_by) VALUES(?,?,?,?,?,?,?)',name,key,fields.operator_id,fields.helper_id,fields.extra_id,active,u.id)).lastInsertRowid);await audit(u,old?'editar equipe':'cadastrar equipe',crewId,{before:old,after:{name,...fields,active}});return {id:crewId};});}
+ const pumpDefault=route.match(/^\/pump-defaults\/(\d+)$/);
+ if(pumpDefault&&method==='POST'){
+  const b=await body();
+  return transaction(async()=>{
+   const pump=await one('SELECT * FROM pumps WHERE id=?',id(pumpDefault[1]));
+   if(!pump?.active)fail('Selecione uma bomba ativa.');
+   const crew=Object.hasOwn(b,'operator_id')||Object.hasOwn(b,'helper_id')
+    ?await individualCrew(b,pump,await registries(),u)
+    :await one('SELECT * FROM shift_crews WHERE id=? AND active=1',id(b.crew_id));
+   if(!crew)fail('Selecione uma equipe ativa.');
+   await crewFields(crew,pumpHelperOptional(pump));
+   await run('INSERT INTO shift_pump_defaults(pump_id,crew_id,updated_by,updated_at,effective_date) VALUES(?,?,?,?,?) ON CONFLICT(pump_id) DO UPDATE SET crew_id=excluded.crew_id,updated_by=excluded.updated_by,updated_at=excluded.updated_at,effective_date=excluded.effective_date',pump.id,crew.id,u.id,new Date().toISOString(),localToday());
+   await audit(u,'definir equipe padrão',pump.id,{crew_id:crew.id});
+   return {ok:true};
+  });
+ }
  if(route==='/cards'&&method==='GET')return shiftCards(checkBranch(url.searchParams.get('branch')||'pacaembu'),shiftKind(url.searchParams.get('kind'),true),null,null,url.searchParams.get('all')==='1');
  if(route==='/'&&method==='GET'){const from=shiftDay(url.searchParams.get('from')),to=shiftDay(url.searchParams.get('to')),branch=checkBranch(url.searchParams.get('branch')||'pacaembu');if(from>to)fail('Confira o período.');if(url.searchParams.has('kind'))return shiftCards(branch,shiftKind(url.searchParams.get('kind')),from,to,url.searchParams.get('all')==='1');return query('SELECT s.id,s.date,s.branch,s.revision,s.updated_at,u.name updated_by_name FROM shift_schedules s JOIN users u ON u.id=s.updated_by WHERE s.date BETWEEN ? AND ? AND s.branch=? ORDER BY s.date DESC,s.id DESC',from,to,branch);}
  if(route==='/'&&method==='POST'){const b=await body();return transaction(async()=>{
