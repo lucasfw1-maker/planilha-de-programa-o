@@ -40,12 +40,14 @@ const programmingReads=new Set(['/api/session','/api/meta','/api/agenda-version'
 const sessionActions=new Set(['/api/login','/api/logout','/api/change-password']);
 const productionManager=u=>['gerente','programador','gerente_concresuper'].includes(u.role);
 const manager = u => ['programador', 'gerente', 'controlador', 'gerente_concresuper'].includes(u.role);
+const canViewUnitSchedule=u=>concresuperProduction&&u.role==='vendedor';
 const safeUser = u => ({
   id: u.id,
   name: u.name,
   username: u.username,
   role: u.role,
   ...(operationalRole(u.role)!==u.role && {permissionRole:isProgrammingViewer(u.role)?'consulta_programacao':operationalRole(u.role)}),
+  ...(canViewUnitSchedule(u) && {canViewUnitSchedule:true}),
   status: u.status,
   canTestInformationNotifications:!concresuperProduction&&isPresentationTarget(u),
   mustChangePassword: Boolean(u.must_change),
@@ -629,10 +631,19 @@ async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, re
       const versions=await scopedPhotoVersions([...new Set(rows.map(row=>row.seller_id))]);
       for(const row of rows)row.seller_photo_version=versions.get(row.seller_id)??null;
     }
-    const full=await withCustomerCodes(manager(u)?rows:rows.filter(a=>a.seller_id===u.id));
+    const unitSchedule=canViewUnitSchedule(u);
+    const full=await withCustomerCodes(manager(u)||unitSchedule?rows:rows.filter(a=>a.seller_id===u.id));
     if(manager(u))return full;
-    const own=new Map(full.map(a=>[a.id,a]));
-    return rows.filter(a=>a.status!=='cancelado').map(a=>a.seller_id===u.id?{...own.get(a.id),own_booking:true}:{id:a.id,date:a.date,start:a.start,duration:a.duration,type:a.type,pump_id:a.pump_id,customer:a.customer,status:'ocupado',seller_id:a.seller_id,seller_name:a.seller_name,seller_photo_version:a.seller_photo_version,trips:a.trips,required_cbs:cbEstimate.requiredCBs(a)});
+    const details=new Map(full.map(a=>[a.id,a]));
+    return rows.filter(a=>a.status!=='cancelado').map(a=>{
+      if(a.seller_id===u.id)return {...details.get(a.id),own_booking:true};
+      const slot={id:a.id,date:a.date,start:a.start,duration:a.duration,type:a.type,pump_id:a.pump_id,customer:a.customer,
+        status:'ocupado',seller_id:a.seller_id,seller_name:a.seller_name,seller_photo_version:a.seller_photo_version,
+        trips:a.trips,required_cbs:cbEstimate.requiredCBs(a)};
+      if(!unitSchedule)return slot;
+      const {work,work_name,pump_name,piece,resistance,slump,planned_volume,delivered_volume,load_capacity,cb_demand_override}=details.get(a.id);
+      return {...slot,status:a.status,own_booking:false,work,work_name,pump_name,piece,resistance,slump,planned_volume,delivered_volume,load_capacity,cb_demand_override};
+    });
   }
   if(/^\/api\/appointments\/\d+\/seller-photo$/.test(path)&&method==='GET'){
     if(!manager(u)&&u.role!=='vendedor')fail('Sem permissão.',403);

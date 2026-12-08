@@ -433,10 +433,26 @@ function updateDeliveredVolumeWarnings() {
   });
 }
 function booking(a) {
-  const readOnly=isScheduleViewer();
-  if(!readOnly&&!isManager()&&!a.own_booking)return `<div class="booking"><div class="booking-time">${a.start} — ${endTime(a)}</div><strong>${esc(a.customer?customerName(a.customer):'Horário ocupado')}</strong><div class="booking-footer"><span>${bookingSellerIdentity(a)}</span><span class="booking-trip-estimate"><span>${a.trips??0} viagens</span><small>${a.required_cbs??0} ${a.required_cbs===1?'CB necessário':'CBs necessários'}</small></span></div></div>`;
-  const reference=commercialReference(a),tag=isManager()?'button':'div';
-  return `<div class="booking-entry ${isManager()?'has-cb-edit':''}"><${tag} class="booking ${a.type==='convencional'?'conventional':''} ${a.status}" ${isManager()?`data-booking="${a.id}"`:''}><div class="booking-time"><span>${a.start} — ${endTime(a)}</span><span>${num(a.planned_volume)} m³</span></div><strong>${esc(customerName(a.customer))}</strong><p>${esc(displayPiece(a.piece))} · ${esc(displayCardResistance(a.resistance))}<br>${esc(addressName(a.work))}</p>${a.slump?`<p class="booking-slump">${esc(displaySlump(a.slump))}</p>`:''}${reference?`<p class="booking-reference">${esc(reference)}</p>`:''}<div class="booking-footer"><span>${sellerIdentity(a.seller_id,a.seller_name)}</span><span class="booking-trip-estimate"><span>${a.trips} viagens</span><small>${CBEstimate.requiredCBs(a)} ${CBEstimate.requiredCBs(a)===1?'CB necessário':'CBs necessários'}</small></span></div></${tag}>${isManager()?`<button type="button" class="booking-volume-edit booking-cb-edit" data-edit-cb-demand="${a.id}" aria-label="Editar CBs necessários" title="Editar CBs necessários">${icon('pencil')}</button>`:''}${isManager()?`<div class="booking-repeat-action">${deliveredVolumeButton(a)}<button type="button" data-repeat-booking="${a.id}">Repetir agendamento</button></div>`:''}${readOnly?'':`<button class="booking-information ${BookingInformation.complete(a)?'information-complete':''}" data-information="${a.id}" aria-label="${BookingInformation.complete(a)?'Informações completas — abrir e editar':'Adicionar informações'}" title="${BookingInformation.complete(a)?'Informações completas — abrir e editar':'Adicionar informações'}">${BookingInformation.complete(a)?icon('check'):icon('plus')+' Adicionar informações'}</button>`}${state.user.role==='vendedor'?`<button class="booking-information" data-request-appointment-change="${a.id}">${icon('pencil')} Solicitar alteração</button><button class="booking-information" data-appointment-change-history="${a.id}">Histórico de alterações</button>`:''}</div>`;
+  const manager=isManager(),seller=state.user.role==='vendedor',readOnly=isScheduleViewer();
+  const foreignBooking=!readOnly&&!manager&&!a.own_booking;
+  if(foreignBooking&&!(seller&&state.user.canViewUnitSchedule===true))return `<div class="booking"><div class="booking-time">${a.start} — ${endTime(a)}</div><strong>${esc(a.customer?customerName(a.customer):'Horário ocupado')}</strong><div class="booking-footer"><span>${bookingSellerIdentity(a)}</span><span class="booking-trip-estimate"><span>${a.trips??0} viagens</span><small>${a.required_cbs??0} ${a.required_cbs===1?'CB necessário':'CBs necessários'}</small></span></div></div>`;
+  const reference=commercialReference(a),tag=manager?'button':'div',requiredCBs=CBEstimate.requiredCBs(a);
+  const identity=foreignBooking?bookingSellerIdentity(a):sellerIdentity(a.seller_id,a.seller_name);
+  const canEditInformation=!readOnly&&!foreignBooking,canRequestChange=seller&&a.own_booking;
+  const informationComplete=canEditInformation&&BookingInformation.complete(a);
+  return `<div class="booking-entry ${manager?'has-cb-edit':''}">
+    <${tag} class="booking ${a.type==='convencional'?'conventional':''} ${a.status}" ${manager?`data-booking="${a.id}"`:''}>
+      <div class="booking-time"><span>${a.start} — ${endTime(a)}</span><span>${num(a.planned_volume)} m³</span></div>
+      <strong>${esc(customerName(a.customer))}</strong>
+      <p>${esc(displayPiece(a.piece))} · ${esc(displayCardResistance(a.resistance))}<br>${esc(addressName(a.work))}</p>
+      ${a.slump?`<p class="booking-slump">${esc(displaySlump(a.slump))}</p>`:''}
+      ${reference?`<p class="booking-reference">${esc(reference)}</p>`:''}
+      <div class="booking-footer"><span>${identity}</span><span class="booking-trip-estimate"><span>${a.trips} viagens</span><small>${requiredCBs} ${requiredCBs===1?'CB necessário':'CBs necessários'}</small></span></div>
+    </${tag}>
+    ${manager?`<button type="button" class="booking-volume-edit booking-cb-edit" data-edit-cb-demand="${a.id}" aria-label="Editar CBs necessários" title="Editar CBs necessários">${icon('pencil')}</button><div class="booking-repeat-action">${deliveredVolumeButton(a)}<button type="button" data-repeat-booking="${a.id}">Repetir agendamento</button></div>`:''}
+    ${canEditInformation?`<button class="booking-information ${informationComplete?'information-complete':''}" data-information="${a.id}" aria-label="${informationComplete?'Informações completas — abrir e editar':'Adicionar informações'}" title="${informationComplete?'Informações completas — abrir e editar':'Adicionar informações'}">${informationComplete?icon('check'):icon('plus')+' Adicionar informações'}</button>`:''}
+    ${canRequestChange?`<button class="booking-information" data-request-appointment-change="${a.id}">${icon('pencil')} Solicitar alteração</button><button class="booking-information" data-appointment-change-history="${a.id}">Histórico de alterações</button>`:''}
+  </div>`;
 }
 function slot(p,period) {return isScheduleViewer()?'':`<button class="slot" data-slot="${p?.id||''}" data-period="${period}" ${p?.maintenance||p?.active===0?'disabled':''}>${p?.maintenance?'Em manutenção':icon('plus')+' Consultar / agendar'}</button>`;}
 function dayGrid(rows) {

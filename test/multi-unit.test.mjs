@@ -379,3 +379,85 @@ test('novos perfis trocam de filial com permissões de gestão ou de consulta à
     await rm(dir,{recursive:true,force:true});
   }
 });
+
+test('vendedor da Concresuper consulta a programação da própria filial sem acesso à ficha de outro vendedor',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'concretlog-seller-schedule-'));
+  const server=await start(join(dir,'cascavel.sqlite'),true);
+  try {
+    async function expect(path,options,status=200) {
+      const result=await server.request(path,options);
+      assert.equal(result.status,status,(options?.method||'GET')+' '+path+' '+JSON.stringify(result.data));
+      return result;
+    }
+    const {cookie:admin}=await expect('/bootstrap',{method:'POST',body:{
+      name:'Programador Teste',username:'programador.agenda',password
+    }});
+    const unit='cascavel',otherUnit='toledo',date='2027-03-18',range='?from='+date+'&to='+date;
+    async function addSeller(name,username,unitId) {
+      const {data}=await expect('/users',{cookie:admin,unit:unitId,method:'POST',body:{name,username,password,role:'vendedor',unitId}});
+      return data.id;
+    }
+    const primary=await addSeller('Vendedor da consulta','vendedor.consulta',unit);
+    const colleague=await addSeller('Vendedor da mesma filial','vendedor.colega',unit);
+    const remote=await addSeller('Vendedor de Toledo','vendedor.remoto',otherUnit);
+    const {data:pump}=await expect('/pumps',{cookie:admin,unit,method:'POST',body:{name:'BM 790'}});
+    async function addBooking(sellerId,location,customer,start,pumpId=null) {
+      const {data}=await expect('/appointments',{cookie:admin,unit:location,method:'POST',body:{
+        customer,work_name:'Obra da consulta',work:'Rua Exemplo, 42',date,start,duration:60,type:pumpId?'bomba':'convencional',
+        pump_id:pumpId,planned_volume:24,load_capacity:8,gravel:'1+0',resistance:'30 MPa',piece:'Laje',slump:'12 ± 2',
+        notes:'Observação interna',contact_name:'Contato interno',contact_phone:'45999999999',seller_id:sellerId
+      }});
+      return data.id;
+    }
+    const ownBooking=await addBooking(primary,unit,'Cliente da própria agenda','07:00');
+    const otherBooking=await addBooking(colleague,unit,'Cliente de outro vendedor','09:00',pump.id);
+    const canceled=await addBooking(colleague,unit,'Cliente cancelado','12:00');
+    await addBooking(remote,otherUnit,'Cliente de Toledo','07:00');
+    const otherPath='/appointments/'+otherBooking;
+    const {data:information}=await expect(otherPath+'/information',{cookie:admin,unit,method:'PATCH',body:{
+      expected_version:0,customer_code:'CLIENTE-TESTE',order_code:'PEDIDO-TESTE',order_item:'1'
+    }});
+    await expect(otherPath,{cookie:admin,unit,method:'PATCH',body:{status:'concluido',delivered_volume:19.5}});
+    await expect('/appointments/'+canceled,{cookie:admin,unit,method:'PATCH',body:{status:'cancelado',reason:'Cancelamento de teste'}});
+
+    const login=await expect('/login',{method:'POST',body:{username:'vendedor.consulta',password,unitId:unit}});
+    const {cookie}=await expect('/change-password',{cookie:login.cookie,unit,method:'POST',body:{
+      currentPassword:password,newPassword:personalPassword
+    }});
+    const {data:session}=await expect('/session',{cookie});
+    assert.equal(session.user.canViewUnitSchedule,true);
+    assert.deepEqual(session.units.map(row=>row.id),[unit]);
+
+    const {data:agenda}=await expect('/appointments'+range,{cookie,unit});
+    assert.deepEqual(agenda.map(row=>[row.id,row.own_booking]),[[ownBooking,true],[otherBooking,false]]);
+    const [,other]=agenda;
+    const displayFields=['customer','work_name','work','date','start','duration','type','pump_id','pump_name','seller_id',
+      'seller_name','status','planned_volume','delivered_volume','load_capacity','trips','piece','resistance'];
+    assert.deepEqual(displayFields.map(field=>other[field]),[
+      'CLIENTE DE OUTRO VENDEDOR','Obra da consulta','RUA EXEMPLO, 42',date,'09:00',60,'bomba',pump.id,'BM 790',colleague,
+      'Vendedor da mesma filial','concluido',24,19.5,8,3,'Laje','30 MPa'
+    ]);
+    for(const field of ['contact_name','contact_phone','customer_code','order_code','order_item','notes']) {
+      assert(!Object.hasOwn(other,field),field+' exposto no agendamento de outro vendedor');
+    }
+    await expect('/appointments/'+ownBooking,{cookie,unit});
+    await expect(otherPath,{cookie,unit},404);
+    await expect(otherPath+'/history',{cookie,unit},404);
+    await expect(otherPath+'/information',{cookie,unit,method:'PATCH',body:{
+      expected_version:information.information_version,order_code:'ALTERACAO-NAO-AUTORIZADA'
+    }},404);
+    await expect(otherPath,{cookie,unit,method:'PATCH',body:{delivered_volume:24}},403);
+    const {data:unchanged}=await expect(otherPath,{cookie:admin,unit});
+    assert.equal(unchanged.delivered_volume,19.5);
+    assert.equal(unchanged.order_code,'PEDIDO-TESTE');
+    for(const sellerId of [0,colleague]) {
+      const {data:report}=await expect('/report'+range+'&seller='+sellerId,{cookie,unit});
+      assert.deepEqual(report.map(row=>row.id),[ownBooking]);
+    }
+    await expect('/appointments'+range,{cookie,unit:otherUnit},403);
+    await expect('/report'+range,{cookie,unit:otherUnit},403);
+  } finally {
+    await server.stop();
+    await rm(dir,{recursive:true,force:true});
+  }
+});
