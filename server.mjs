@@ -11,7 +11,7 @@ import {shiftRosterApi} from './shift-roster.mjs';
 import {laboratoryApi,labStaffRole} from './laboratory.mjs';
 import {technicalTicketsApi,ticketsAccess} from './technical-tickets.mjs';
 import {equipmentMaintenanceApi,maintenanceAccess} from './equipment-maintenance.mjs';
-import {plateValue,checkBranch,equipmentState} from './equipment.mjs';
+import {plateValue,checkBranch,equipmentState,pumpRentalValue} from './equipment.mjs';
 import {contractsApi,withContractWorkNames} from './contracts.mjs';
 import http from 'node:http';
 import {onlineUsers,userIsOnline,updatePresence} from './presence.mjs';
@@ -891,12 +891,13 @@ async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, re
   }
   if (path === '/api/pumps' && method === 'POST') {
     if (!productionManager(u)) fail('Sem permissão.', 403);
-    const b = await body(req), name = text(b.name, 'nome da bomba', 50);
+    const b = await body(req), name = text(b.name, 'nome da bomba', 50), rented = pumpRentalValue(b.rented);
     if (await one('SELECT id FROM pumps WHERE name=?', name)) fail('Bomba já cadastrada.', 409);
-    if(plateValue(b.plate)&&await one('SELECT id FROM pumps WHERE plate=?',plateValue(b.plate)))fail('Essa placa já está cadastrada em outra bomba.',409);
-    const id = Number((await run('INSERT INTO pumps(name,description,plate,branch) VALUES(?,?,?,?)', name, String(b.description || '').slice(0, 200),plateValue(b.plate),checkBranch(b.branch||'pacaembu'))).lastInsertRowid);
+    const plate = plateValue(b.plate);
+    if(plate&&await one('SELECT id FROM pumps WHERE plate=?',plate))fail('Essa placa já está cadastrada em outra bomba.',409);
+    const id = Number((await run('INSERT INTO pumps(name,description,plate,branch,rented) VALUES(?,?,?,?,?)', name, String(b.description || '').slice(0, 200),plate,checkBranch(b.branch||'pacaembu'),rented)).lastInsertRowid);
     await audit(u, 'criar', 'bomba', id, {
-      name
+      name,rented
     });
     return {
       id
@@ -905,7 +906,7 @@ async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, re
   if ((/^\/api\/pumps\/\d+$/).test(path) && method === 'PATCH') {
     if (!manager(u)) fail('Sem permissão.', 403);
     const b = await body(req), id = Number(path.split('/').pop());
-    if(b.active!==undefined||b.plate!==undefined||b.branch!==undefined)return equipmentState(u,'bomba',id,b);
+    if(b.active!==undefined||b.plate!==undefined||b.branch!==undefined||b.rented!==undefined)return equipmentState(u,'bomba',id,b);
     if(b.maintenance===true)fail('Envie uma proposta de manutenção para aprovação dos dois lados.',409);
     if (typeof b.maintenance !== 'boolean') fail('Estado inválido.');
     if (!await one('SELECT id FROM pumps WHERE id=?', id)) fail('Bomba não encontrada.', 404);

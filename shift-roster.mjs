@@ -22,7 +22,7 @@ export async function shiftAvailability(date,branch,kind=null,all=false){
  shiftDay(date);checkBranch(branch);
  const [cbs,pumps,jobs,works,saved]=await Promise.all([
  query('SELECT id,code,plate,active,branch FROM maintenance_cbs WHERE (?=1 OR branch=?) ORDER BY code',all?1:0,branch),
- query('SELECT id,name,plate,active,maintenance,branch FROM pumps WHERE (?=1 OR branch=?) ORDER BY name',all?1:0,branch),
+ query('SELECT id,name,plate,active,maintenance,branch,rented FROM pumps WHERE (?=1 OR branch=?) ORDER BY name',all?1:0,branch),
  maintenanceCalendar(date,date),
  query("SELECT a.id,a.customer,a.work,a.work_name,a.start,a.pump_id,a.status,a.seller_id,u.name seller_name,p.branch FROM appointments a LEFT JOIN pumps p ON p.id=a.pump_id JOIN users u ON u.id=a.seller_id WHERE a.date=? AND a.start<'12:00' AND a.status<>'cancelado' AND (?=1 OR p.branch=?) ORDER BY a.start,a.id",date,all?1:0,branch),
  one('SELECT id,revision,snapshot_json FROM shift_schedules WHERE date=? AND branch=?',date,branch)]);
@@ -69,7 +69,7 @@ async function context(date,branch,kind=null,all=false){
  const projected=saved?projectShift(JSON.parse(saved.snapshot_json),kind,saved.revision):null;
  return {...available,...people,driver_defaults:defaults,saved:projected?{id:saved.id,...projected}:null};
 }
-const pumpHelperOptional=pump=>/^\s*BL(?=\d|\s|[-.•]|$)/i.test(pump.name);
+const pumpHelperOptional=pump=>Boolean(pump.rented)||/^\s*BL(?=\d|\s|[-.•]|$)/i.test(pump.name);
 async function crewFields(b,helperOptional=false){
  const operator_id=id(b.operator_id),helper_id=id(b.helper_id,true),extra_id=id(b.extra_id,true);
  if(!helper_id&&!helperOptional)fail('Selecione um ajudante de bomba.');
@@ -91,7 +91,7 @@ async function individualCrew(row,pump,people,u){
 }
 async function buildSnapshot(b,u){
  const date=shiftDay(b.date),branch=checkBranch(b.branch),[availability,people]=await Promise.all([shiftAvailability(date,branch,null,b.all_equipment===true),registries()]);
- if(!Array.isArray(b.drivers)||!Array.isArray(b.pumps)||b.drivers.length>300||b.pumps.length>100)fail('Confira os motoristas e as bombas da escala.');if(!b.drivers.length&&!b.pumps.length)fail('Inclua ao menos um motorista ou uma equipe na escala.');
+ if(!Array.isArray(b.drivers)||!Array.isArray(b.pumps)||b.drivers.length>300||b.pumps.length>100)fail('Confira os motoristas e as bombas da escala.');if(!b.drivers.length&&!b.pumps.length)fail('Inclua ao menos um motorista ou uma bomba na escala.');
  const driverIds=new Set(),cbIds=new Set(),pumpIds=new Set(),personIds=new Set();
  const drivers=b.drivers.map(row=>{if(!row||typeof row!=='object')fail('Motorista inválido.');const driverId=id(row.driver_id),driver=people.drivers.find(d=>d.id===driverId&&d.active===1);if(!driver)fail('Selecione motoristas ativos.');if(driverIds.has(driverId))fail('O motorista aparece mais de uma vez na escala.');driverIds.add(driverId);const cbId=id(row.cb_id,true),cb=cbId?availability.cbs.find(c=>c.id===cbId):null;if(cbId&&(!cb||!cb.available))fail((cb?.code||'O CB selecionado')+' está em manutenção, inativo ou fora da filial. Escolha outro CB ou Sem CB.',409);if(cbId&&cbIds.has(cbId))fail('O '+cb.code+' foi escalado para mais de um motorista.',409);if(cbId)cbIds.add(cbId);return {driver_id:driverId,driver_name:driver.name,cb_id:cbId,cb_code:cb?.code||'Sem CB',cb_plate:cb?.plate||'',time:time(row.time),manual_time:row.manual_time===true,notes:text(row.notes,'a observação do motorista',1000,true)};});
  const pumps=[];
@@ -101,12 +101,12 @@ async function buildSnapshot(b,u){
   if(!pump?.available)fail((pump?.name||'A bomba selecionada')+' está em manutenção, inativa ou fora da filial.',409);
   if(pumpIds.has(pumpId))fail('A bomba aparece mais de uma vez na escala.');
   pumpIds.add(pumpId);
-  const crew=Object.hasOwn(row,'operator_id')||Object.hasOwn(row,'helper_id')
-   ?await individualCrew(row,pump,people,u)
-   :people.crews.find(c=>c.id===id(row.crew_id)&&c.available);
-  if(!crew)fail('Selecione uma equipe ativa para '+pump.name+'.');
-  if(!crew.helper_id&&!pumpHelperOptional(pump))fail('Selecione um ajudante de bomba para '+pump.name+'.');
-  for(const person of [crew.operator_id,crew.helper_id,crew.extra_id].filter(Boolean)){
+  const hasIndividuals=[row.operator_id,row.helper_id,row.extra_id].some(value=>value!=null&&value!=='');
+  const crewId=hasIndividuals?null:id(row.crew_id,true);
+  const crew=hasIndividuals?await individualCrew(row,pump,people,u):people.crews.find(c=>c.id===crewId&&c.available);
+  if(!crew&&(!pump.rented||crewId))fail('Selecione uma equipe ativa para '+pump.name+'.');
+  if(crew&&!crew.helper_id&&!pumpHelperOptional(pump))fail('Selecione um ajudante de bomba para '+pump.name+'.');
+  for(const person of [crew?.operator_id,crew?.helper_id,crew?.extra_id].filter(Boolean)){
    if(personIds.has(person))fail('Uma pessoa foi escalada em mais de uma equipe de bomba.',409);
    personIds.add(person);
   }
@@ -114,9 +114,9 @@ async function buildSnapshot(b,u){
   if(workId&&!work)fail('A obra de início deve começar antes de 12h e pertencer à bomba e data escolhidas. Atualize a lista.',409);
   const start=time(row.time);
   if(start>='12:00')fail('A escala de bombas considera somente o período da manhã, antes de 12h.');
-  pumps.push({pump_id:pumpId,pump_name:pump.name,pump_plate:pump.plate,crew_id:crew.id,crew_name:crew.name,
-   operator_id:crew.operator_id,operator_name:crew.operator_name,helper_id:crew.helper_id,helper_name:crew.helper_name||'',
-   extra_id:crew.extra_id,extra_name:crew.extra_name||'',time:start,appointment_id:workId,customer:work?.customer||'',
+  pumps.push({pump_id:pumpId,pump_name:pump.name,pump_plate:pump.plate,rented:Boolean(pump.rented),crew_id:crew?.id??null,crew_name:crew?.name||'',
+   operator_id:crew?.operator_id??null,operator_name:crew?.operator_name||'',helper_id:crew?.helper_id??null,helper_name:crew?.helper_name||'',
+   extra_id:crew?.extra_id??null,extra_name:crew?.extra_name||'',time:start,appointment_id:workId,customer:work?.customer||'',
    seller_id:work?.seller_id||null,seller_name:work?.seller_name||'',work_name:work?.work_name||'',address:work?.work||'',
    appointment_time:work?.start||'',notes:text(row.notes,'a observação da bomba',1000,true)});
  }
@@ -172,7 +172,10 @@ export async function shiftRosterApi({path,method,url,u,body}){
   if(scheduleId)await run('UPDATE shift_schedules SET revision=?,snapshot_json=?,updated_by=?,updated_at=? WHERE id=?',version,json,u.id,stamp,scheduleId);else scheduleId=Number((await run('INSERT INTO shift_schedules(date,branch,revision,snapshot_json,created_by,updated_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)',date,branch,version,json,u.id,u.id,stamp,stamp)).lastInsertRowid);
   await run('INSERT INTO shift_versions(schedule_id,version,snapshot_json,created_by,created_at) VALUES(?,?,?,?,?)',scheduleId,version,json,u.id,stamp);
   await run('DELETE FROM shift_driver_assignments WHERE schedule_id=?',scheduleId);for(const d of snapshot.drivers)await run('INSERT INTO shift_driver_assignments(schedule_id,driver_id,cb_id) VALUES(?,?,?)',scheduleId,d.driver_id,d.cb_id);
-  for(const p of generated.pumps)await run('INSERT INTO shift_pump_defaults(pump_id,crew_id,updated_by,updated_at,effective_date) VALUES(?,?,?,?,?) ON CONFLICT(pump_id) DO UPDATE SET crew_id=excluded.crew_id,updated_by=excluded.updated_by,updated_at=excluded.updated_at,effective_date=excluded.effective_date WHERE excluded.effective_date>=shift_pump_defaults.effective_date',p.pump_id,p.crew_id,u.id,stamp,snapshot.date);
+  for(const p of generated.pumps){
+   if(!p.crew_id)continue;
+   await run('INSERT INTO shift_pump_defaults(pump_id,crew_id,updated_by,updated_at,effective_date) VALUES(?,?,?,?,?) ON CONFLICT(pump_id) DO UPDATE SET crew_id=excluded.crew_id,updated_by=excluded.updated_by,updated_at=excluded.updated_at,effective_date=excluded.effective_date WHERE excluded.effective_date>=shift_pump_defaults.effective_date',p.pump_id,p.crew_id,u.id,stamp,snapshot.date);
+  }
   await audit(u,old?'revisar escala':'gerar escala',scheduleId,{date,branch,kind,version,driver_count:generated.drivers.length,pump_count:generated.pumps.length});return {id:scheduleId,...projectShift(snapshot,kind,version)};
  });}
  const report=route.match(/^\/(\d+)$/);if(report&&method==='GET'){

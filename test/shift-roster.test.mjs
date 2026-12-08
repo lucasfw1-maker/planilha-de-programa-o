@@ -90,6 +90,38 @@ test('BL aceita operador sem ajudante na composição habitual e na escala, incl
  assert.equal(oldReport.pumps[0].helper_name,'Daniel Ajudante');
 });
 
+test('bomba locada entra na escala sem equipe e preserva essa condição no relatório',async()=>{
+ const date=add(day,85);
+ const rented=(await ok('/pumps','POST',{name:'BM Locada 85',branch:'pacaembu',rented:true})).id;
+ const payload=(pump_id,composition={},expected_revision=0)=>scale(date,{
+  kind:'bomba',expected_revision,drivers:[],pumps:[{pump_id,time:'07:00',...composition}]
+ });
+ const context=await ok('/shifts/context?date='+date+'&branch=pacaembu&kind=bomba');
+ assert.equal(context.pumps.find(p=>p.id===rented).rented,1);
+ assert.equal(context.pumps.find(p=>p.id===pump).rented,0);
+ assert.equal((await req('/shifts',admin,'POST',payload(pump,{rented:true}))).status,400);
+ assert.equal((await req('/shifts',admin,'POST',payload(rented,{helper_id:helper}))).status,400);
+
+ const saved=await ok('/shifts','POST',payload(rented,{operator_id:null,helper_id:null}),logistics);
+ const row=saved.pumps[0];
+ assert.equal(row.rented,true);
+ assert.deepEqual([row.crew_id,row.operator_id,row.helper_id,row.extra_id],[null,null,null,null]);
+ assert(!(await ok('/shifts/registries')).pump_defaults.some(item=>item.pump_id===rented));
+
+ const staffed=await ok('/shifts','POST',payload(rented,{operator_id:op},1));
+ assert.equal(staffed.pumps[0].operator_id,op);
+ const unstaffed=await ok('/shifts','POST',payload(rented,{},2));
+ assert.equal(unstaffed.pumps[0].crew_id,null);
+ assert.equal((await ok('/shifts/registries')).pump_defaults.find(item=>item.pump_id===rented).crew_id,staffed.pumps[0].crew_id);
+
+ await ok('/pumps/'+rented,'PATCH',{rented:false});
+ assert.equal((await ok('/shifts/availability?date='+date+'&branch=pacaembu&kind=bomba')).pumps.find(p=>p.id===rented).rented,0);
+ assert.equal((await req('/shifts',admin,'POST',payload(rented,{},3))).status,400);
+ const oldReport=await ok('/shifts/'+saved.id+'?kind=bomba&version=1');
+ assert.equal(oldReport.pumps[0].rented,true);
+ assert.equal(oldReport.pumps[0].operator_name,'');
+});
+
 test('migra composições antigas com ajudante obrigatório preservando IDs e vínculos',async()=>{
  const client=createClient({url:'file::memory:'});
  try{
