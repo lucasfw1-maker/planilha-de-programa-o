@@ -32,18 +32,43 @@ export async function shiftAvailability(date,branch,kind=null,all=false){
  return {...data,version:createHash('sha256').update(JSON.stringify(data)).digest('hex')};
 }
 async function registries(){
- const [drivers,workers,crews,pump_defaults]=await Promise.all([
+ const [drivers,workers,crews,pump_defaults,assignmentSetting]=await Promise.all([
   query('SELECT id,name,active FROM lab_drivers ORDER BY name'),query('SELECT * FROM shift_workers ORDER BY name'),
   query(`SELECT c.*,o.name operator_name,o.active operator_active,o.role operator_role,
    h.name helper_name,h.active helper_active,h.role helper_role,e.name extra_name,e.active extra_active
    FROM shift_crews c JOIN shift_workers o ON o.id=c.operator_id
    LEFT JOIN shift_workers h ON h.id=c.helper_id LEFT JOIN shift_workers e ON e.id=c.extra_id ORDER BY c.name`),
-  query('SELECT * FROM shift_pump_defaults')
+  query('SELECT * FROM shift_pump_defaults'),
+  one("SELECT value FROM settings WHERE key='shift_initial_assignments' AND json_valid(value)")
  ]);
- return {drivers,workers,pump_defaults,crews:crews.map(c=>({...c,available:!!c.active&&!!c.operator_active&&['operador','ambos'].includes(c.operator_role)
+ const assignments=JSON.parse(assignmentSetting?.value??'{}')??{};
+ const activeOperators=new Set(workers.filter(worker=>worker.active&&['operador','ambos'].includes(worker.role)).map(worker=>worker.id));
+ const pump_operator_defaults=Object.fromEntries(Object.entries(assignments.pumpOperators??{}).filter(([,id])=>activeOperators.has(id)));
+ return {drivers,workers,pump_defaults,pump_operator_defaults,initial_driver_cbs:assignments.driverCbs??{},crews:crews.map(c=>({...c,available:!!c.active&&!!c.operator_active&&['operador','ambos'].includes(c.operator_role)
   &&(!c.helper_id||!!c.helper_active&&['ajudante','ambos'].includes(c.helper_role))&&(!c.extra_id||!!c.extra_active)}))};
 }
-async function context(date,branch,kind=null,all=false){const [available,people,saved,usage,fallback]=await Promise.all([shiftAvailability(date,branch,kind,all),registries(),one('SELECT * FROM shift_schedules WHERE date=? AND branch=?',date,branch),query('SELECT a.driver_id,a.cb_id,COUNT(*) uses,MAX(s.date) last_used FROM shift_driver_assignments a JOIN shift_schedules s ON s.id=a.schedule_id JOIN maintenance_cbs c ON c.id=a.cb_id WHERE (?=1 OR (s.branch=? AND c.branch=s.branch)) AND s.date<? AND c.active=1 GROUP BY a.driver_id,a.cb_id ORDER BY uses DESC,last_used DESC,a.cb_id',all?1:0,branch,date),query('SELECT s.driver_id,s.cb_id,COUNT(*) uses,MAX(s.molded_on) last_used FROM lab_samples s JOIN maintenance_cbs c ON c.id=s.cb_id WHERE (?=1 OR c.branch=?) AND c.active=1 AND s.driver_id IS NOT NULL AND s.molded_on<? GROUP BY s.driver_id,s.cb_id ORDER BY uses DESC,last_used DESC,s.cb_id',all?1:0,branch,date)]);const defaults={};for(const row of [...usage,...fallback])if(defaults[row.driver_id]===undefined)defaults[row.driver_id]=row.cb_id;const projected=saved?projectShift(JSON.parse(saved.snapshot_json),kind,saved.revision):null;return {...available,...people,driver_defaults:defaults,saved:projected?{id:saved.id,...projected}:null};}
+async function context(date,branch,kind=null,all=false){
+ const [available,registrations,saved,usage,fallback]=await Promise.all([
+  shiftAvailability(date,branch,kind,all),registries(),one('SELECT * FROM shift_schedules WHERE date=? AND branch=?',date,branch),
+  query('SELECT a.driver_id,a.cb_id,COUNT(*) uses,MAX(s.date) last_used FROM shift_driver_assignments a JOIN shift_schedules s ON s.id=a.schedule_id JOIN maintenance_cbs c ON c.id=a.cb_id WHERE (?=1 OR (s.branch=? AND c.branch=s.branch)) AND s.date<? AND c.active=1 GROUP BY a.driver_id,a.cb_id ORDER BY uses DESC,last_used DESC,a.cb_id',all?1:0,branch,date),
+  query('SELECT s.driver_id,s.cb_id,COUNT(*) uses,MAX(s.molded_on) last_used FROM lab_samples s JOIN maintenance_cbs c ON c.id=s.cb_id WHERE (?=1 OR c.branch=?) AND c.active=1 AND s.driver_id IS NOT NULL AND s.molded_on<? GROUP BY s.driver_id,s.cb_id ORDER BY uses DESC,last_used DESC,s.cb_id',all?1:0,branch,date)
+ ]);
+ const {initial_driver_cbs,...people}=registrations;
+ const defaults={};
+ for(const row of usage)if(defaults[row.driver_id]===undefined)defaults[row.driver_id]=row.cb_id;
+ const activeDrivers=new Set(people.drivers.filter(driver=>driver.active).map(driver=>String(driver.id)));
+ const availableCbs=new Set(available.cbs.filter(cb=>cb.available).map(cb=>cb.id));
+ const usedCbs=new Set(Object.entries(defaults).filter(([driverId])=>activeDrivers.has(driverId)).map(([,cbId])=>cbId));
+ const configuredCbs=new Set();
+ for(const [driverId,cbId] of Object.entries(initial_driver_cbs)){
+  if(defaults[driverId]!==undefined||!activeDrivers.has(driverId)||!availableCbs.has(cbId)||usedCbs.has(cbId)||configuredCbs.has(cbId))continue;
+  defaults[driverId]=cbId;
+  configuredCbs.add(cbId);
+ }
+ for(const row of fallback)if(defaults[row.driver_id]===undefined&&!configuredCbs.has(row.cb_id))defaults[row.driver_id]=row.cb_id;
+ const projected=saved?projectShift(JSON.parse(saved.snapshot_json),kind,saved.revision):null;
+ return {...available,...people,driver_defaults:defaults,saved:projected?{id:saved.id,...projected}:null};
+}
 const pumpHelperOptional=pump=>/^\s*BL(?=\d|\s|[-.•]|$)/i.test(pump.name);
 async function crewFields(b,helperOptional=false){
  const operator_id=id(b.operator_id),helper_id=id(b.helper_id,true),extra_id=id(b.extra_id,true);
@@ -104,7 +129,10 @@ export async function shiftRosterApi({path,method,url,u,body}){
  if(method!=='GET'&&/^\/(drivers|workers|crews|pump-defaults)(\/|$)/.test(route)&&!['programador','gerente','gerente_concresuper'].includes(u.role))fail('Os cadastros de pessoas e equipes são gerenciados em Gerência.',403);
  if(route==='/context'&&method==='GET')return context(shiftDay(url.searchParams.get('date')),checkBranch(url.searchParams.get('branch')),shiftKind(url.searchParams.get('kind'),true),url.searchParams.get('all')==='1');
  if(route==='/availability'&&method==='GET')return shiftAvailability(shiftDay(url.searchParams.get('date')),checkBranch(url.searchParams.get('branch')),shiftKind(url.searchParams.get('kind'),true),url.searchParams.get('all')==='1');
- if(route==='/registries'&&method==='GET')return registries();
+ if(route==='/registries'&&method==='GET'){
+  const {initial_driver_cbs,...people}=await registries();
+  return people;
+ }
  const driver=route.match(/^\/drivers\/(\d+)$/);
  if((route==='/drivers'&&method==='POST')||(driver&&method==='PATCH')){const b=await body(),name=text(b.name,'o nome do motorista'),key=customerKey(name);return transaction(async()=>{const old=driver?await one('SELECT * FROM lab_drivers WHERE id=?',id(driver[1])):null;if(driver&&!old)fail('Motorista não encontrado.',404);if(old&&(b.expected_name!==old.name||b.expected_active===undefined||Number(b.expected_active)!==old.active))fail('O cadastro mudou. Consulte novamente.',409);if(await one('SELECT id FROM lab_drivers WHERE name_key=? AND id<>?',key,old?.id||0))fail('Motorista já cadastrado.',409);const active=flag(b.active);let driverId=old?.id;if(driverId)await run('UPDATE lab_drivers SET name=?,name_key=?,active=? WHERE id=?',name,key,active,driverId);else driverId=Number((await run('INSERT INTO lab_drivers(name,name_key,active,created_by) VALUES(?,?,?,?)',name,key,active,u.id)).lastInsertRowid);await audit(u,old?'editar motorista':'cadastrar motorista',driverId,{before:old,after:{name,active}});return {id:driverId};});}
  const worker=route.match(/^\/workers\/(\d+)$/);

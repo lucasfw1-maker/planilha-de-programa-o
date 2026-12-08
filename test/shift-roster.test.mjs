@@ -4,6 +4,7 @@ import {spawn} from 'node:child_process';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
+import {pathToFileURL} from 'node:url';
 import {createClient} from '@libsql/client';
 import {migrateShiftRoster} from '../shift-roster-migration.mjs';
 import {shiftDay,shiftStepTime} from '../shift-roster.mjs';
@@ -156,4 +157,56 @@ test('escala de bombas considera só inícios antes de 12h e ignora manutenção
  for(const id of [noon.id,afternoon.id]){const r=await req('/shifts',logistics,'POST',{...payload,pumps:[{...payload.pumps[0],appointment_id:id}]});assert.equal(r.status,409,JSON.stringify(r.body));assert.match(r.body.error,/12h/);}
  const late=await req('/shifts',logistics,'POST',{...payload,pumps:[{...payload.pumps[0],time:'13:00'}]});assert.equal(late.status,400);assert.match(late.body.error,/manhã/);
  const saved=await ok('/shifts','POST',payload,logistics);assert.equal(saved.pumps[0].appointment_id,morning.id);
+});
+
+test('preferências iniciais sugerem equipamento e operador sem criar uma escala',async()=>{
+ const date=add(day,80);
+ const driver=(await ok('/shifts/drivers','POST',{name:'Motorista da preferência inicial'})).id;
+ const second=(await ok('/shifts/drivers','POST',{name:'Motorista da preferência concorrente'})).id;
+ const otherBranch=(await ok('/shifts/drivers','POST',{name:'Motorista da preferência fora da filial'})).id;
+ const preferred=(await ok('/equipment-maintenance/equipment','POST',{code:'901',capacity_m3:9,branch:'pacaembu'})).id;
+ const claimed=(await ok('/equipment-maintenance/equipment','POST',{code:'902',capacity_m3:9,branch:'pacaembu'})).id;
+ const bm=(await ok('/pumps','POST',{name:'BM 990',branch:'pacaembu'})).id;
+ const key='shift_initial_assignments';
+ const prefs={
+  driverCbs:{[driver]:preferred,[second]:claimed,[otherBranch]:cbOther},
+  pumpOperators:{[bm]:op,[pump2]:helper}
+ };
+ const client=createClient({url:pathToFileURL(join(dir,'db.sqlite')).href});
+ try{
+  await client.execute({sql:'INSERT INTO settings(key,value) VALUES(?,?)',args:[key,JSON.stringify(prefs)]});
+  const contextPath='/shifts/context?date='+date+'&branch=pacaembu';
+  const initial=await ok(contextPath);
+  assert.equal(initial.saved,null);
+  assert.equal(initial.saved_id,null);
+  assert.equal(initial.driver_defaults[driver],preferred);
+  assert.equal(initial.driver_defaults[second],claimed);
+  assert.equal(initial.driver_defaults[otherBranch]??null,null);
+  assert.deepEqual(initial.pump_operator_defaults,{[bm]:op});
+  const registry=await ok('/shifts/registries');
+  assert.deepEqual(registry.pump_operator_defaults,{[bm]:op});
+  assert(!registry.pump_defaults.some(row=>row.pump_id===bm));
+  assert.deepEqual(await ok('/shifts?from='+date+'&to='+date+'&branch=pacaembu'),[]);
+
+  await ok('/shifts','POST',scale(add(date,-1),{
+   kind:'cb',pumps:[],drivers:[{driver_id:driver,cb_id:claimed,time:'07:00'}]
+  }));
+  const inferred=await ok(contextPath);
+  assert.equal(inferred.driver_defaults[driver],claimed);
+  assert.equal(inferred.driver_defaults[second]??null,null);
+  assert.equal(inferred.saved,null);
+
+  const incomplete=await req('/shifts/pump-defaults/'+bm,admin,'POST',{operator_id:op});
+  assert.equal(incomplete.status,400);
+  assert.match(incomplete.body.error,/ajudante/);
+  const schedule=await req('/shifts',admin,'POST',scale(date,{
+   kind:'bomba',drivers:[],pumps:[{pump_id:bm,operator_id:op,time:'07:00'}]
+  }));
+  assert.equal(schedule.status,400);
+  assert.match(schedule.body.error,/ajudante/);
+  assert.deepEqual(await ok('/shifts?from='+date+'&to='+date+'&branch=pacaembu'),[]);
+ }finally{
+  await client.execute({sql:'DELETE FROM settings WHERE key=?',args:[key]});
+  client.close();
+ }
 });
