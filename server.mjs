@@ -26,7 +26,7 @@ import {localDay} from './changes.mjs';
 import {saveCustomer,customerKey,customerName,customerAddresses,customerWorks} from './customers.mjs';
 import {changeKind,recordChange,searchName} from './changes.mjs';
 import {query, one, run, transaction, initialize, withUnit} from './storage.mjs';
-import {DEFAULT_UNIT, unitById, canAccessAllUnits, concresuperProduction, concresuperMultiUnit, CONCRESUPER_ROLE_IDS, isProgrammingViewer, operationalRole} from './unit-scope.mjs';
+import {DEFAULT_UNIT, unitById, canAccessAllUnits, concresuperProduction, concresuperMultiUnit, CONCRESUPER_ROLE_IDS, isProgrammingViewer, isWeighingProduction, operationalRole} from './unit-scope.mjs';
 import {accountTable, sessionTable, photoTable, disabledPassword, initializeUnitAccounts, syncUnitAccounts, unitSessionDetails, readUnitSession} from './unit-accounts.mjs';
 import {randomBytes, scryptSync, timingSafeEqual, createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -38,6 +38,7 @@ if (!concresuperProduction) roles.push('engenharia', 'gerente_engenharia', 'labo
 if (concresuperMultiUnit) roles.push(...CONCRESUPER_ROLE_IDS);
 const programmingReads=new Set(['/api/session','/api/meta','/api/agenda-version','/api/appointments','/api/report']);
 const sessionActions=new Set(['/api/login','/api/logout','/api/change-password']);
+const driverShiftRead=/^\/api\/shifts(?:\/(?:context|availability|cards|\d+))?$/;
 const productionManager=u=>['gerente','programador','gerente_concresuper'].includes(u.role);
 const manager = u => ['programador', 'gerente', 'controlador', 'gerente_concresuper'].includes(u.role);
 const canViewUnitSchedule=u=>concresuperProduction&&u.role==='vendedor';
@@ -46,7 +47,7 @@ const safeUser = u => ({
   name: u.name,
   username: u.username,
   role: u.role,
-  ...(operationalRole(u.role)!==u.role && {permissionRole:isProgrammingViewer(u.role)?'consulta_programacao':operationalRole(u.role)}),
+  ...(!isWeighingProduction(u.role)&&operationalRole(u.role)!==u.role && {permissionRole:isProgrammingViewer(u.role)?'consulta_programacao':operationalRole(u.role)}),
   ...(canViewUnitSchedule(u) && {canViewUnitSchedule:true}),
   status: u.status,
   canTestInformationNotifications:!concresuperProduction&&isPresentationTarget(u),
@@ -313,13 +314,26 @@ async function updateAppointment(u,id,b){
       };
 }
 function normalizeRequestedChanges(old,b){const full=fields({...old,...b},{allowLegacyGravel:true});if(b.gravel!==undefined&&b.gravel!==old.gravel)full.gravel=gravelValue(b.gravel);if(full.type==='bomba'&&(!Number.isSafeInteger(Number(b.pump_id??old.pump_id))||Number(b.pump_id??old.pump_id)<1))fail('Selecione uma bomba válida.');const status=b.status??old.status;if(!['confirmado','andamento','concluido','cancelado'].includes(status))fail('Situação inválida.');const override=b.cb_demand_override===undefined?old.cb_demand_override:b.cb_demand_override===null||b.cb_demand_override===''?null:number(b.cb_demand_override,'CBs necessários',0,1000);if(override!==null&&!Number.isInteger(override))fail('Informe CBs inteiros.');return {...full,status,cb_demand_override:override,pump_id:full.type==='convencional'?null:Number(b.pump_id??old.pump_id),delivered_volume:b.delivered_volume===undefined?old.delivered_volume:b.delivered_volume===null||b.delivered_volume===''?null:volumeValue(b.delivered_volume,'Volume entregue')};}
+function checkProgrammingAccess(user, method, url){
+  const weighing=isWeighingProduction(user.role);
+  if(!weighing&&!isProgrammingViewer(user.role))return;
+  const path=url.pathname;
+  if(method==='POST'&&sessionActions.has(path))return;
+  if(method==='GET'&&programmingReads.has(path)){
+    if(weighing&&path==='/api/report'){
+      const tomorrow=new Date(Date.parse(localDay(new Date())+'T00:00:00Z')+86400000).toISOString().slice(0,10);
+      if(url.searchParams.get('from')!==tomorrow||url.searchParams.get('to')!==tomorrow)fail('Este perfil pode consultar somente a Agenda de amanhã.',403);
+    }
+    return;
+  }
+  if(weighing&&(method==='POST'&&path==='/api/shifts'||method==='GET'&&driverShiftRead.test(path)&&url.searchParams.get('kind')==='cb'))return;
+  fail(weighing?'Este perfil tem acesso à programação de entregas e à escala de motoristas de betoneira.':'Este perfil tem acesso apenas à consulta da programação de entregas.',403);
+}
 async function api(req,res,url){
   if(!concresuperMultiUnit)return dispatchApi(req,res,url);
   const path=url.pathname;
   const user=await session(req);
-  if(user&&isProgrammingViewer(user.role)&&!(req.method==='GET'&&programmingReads.has(path)||req.method==='POST'&&sessionActions.has(path))){
-    fail('Este perfil tem acesso apenas à consulta da programação de entregas.',403);
-  }
+  if(user)checkProgrammingAccess(user,req.method,url);
   const scopedQuery=/^\/api\/(?:profile-photo\/\d+|appointments\/\d+\/seller-photo|presence)$/.test(path);
   const requested=req.headers['x-concretlog-unit']??(scopedQuery?url.searchParams.get('unit'):null);
   const details=accountSession(user,requested);
@@ -437,7 +451,8 @@ async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, re
   }
   if (account.status !== 'aprovado') fail('Acesso não aprovado.', 403);
   if (account.must_change) fail('Troque a senha temporária antes de acessar os módulos.', 403);
-  const programmingViewer=isProgrammingViewer(account.role);
+  const weighing=isWeighingProduction(account.role);
+  const programmingViewer=isProgrammingViewer(account.role)||weighing;
   const role=operationalRole(account.role);
   const u=role===account.role?account:{...account,role};
   if(labStaffRole(u)&&!path.startsWith('/api/laboratory')&&!['/api/meta','/api/presence','/api/profile/photo','/api/notification-summary'].includes(path)&&!/^\/api\/profile-photo\/\d+$/.test(path))fail('Acesso restrito ao Laboratório, CPs e Umidade da areia.',403);
@@ -461,7 +476,18 @@ async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, re
   if(path==='/api/appointments/normalize-work-codes'&&method==='POST')return normalizeWorkCodes(u,(await body(req)).campaign);
   if(path==='/api/presentation-seed'&&method==='POST')return seedPresentation(u,await body(req));
   if(path.startsWith('/api/appointment-change-requests'))return appointmentChangesApi({path,method,url,u,body:()=>body(req),manager,normalize:normalizeRequestedChanges,apply:updateAppointment,audit});
-  if(path==='/api/shifts'||path.startsWith('/api/shifts/'))return shiftRosterApi({path,method,url,u,body:()=>body(req,220000)});
+  if(path==='/api/shifts'||path.startsWith('/api/shifts/')){
+    const shift=await shiftRosterApi({path,method,url,u,body:async()=>{
+      const payload=await body(req,220000);
+      if(weighing&&(payload?.kind!=='cb'||payload.pumps?.length))fail('Este perfil pode gerar apenas a escala de motoristas de betoneira.',403);
+      return payload;
+    }});
+    if(!weighing||!(path==='/api/shifts/context'||path==='/api/shifts/availability'))return shift;
+    const {date,branch,kind,cbs,saved_id,saved_revision,version}=shift;
+    const availability={date,branch,kind,cbs,saved_id,saved_revision,version,pumps:[],works:[]};
+    if(path==='/api/shifts/availability')return availability;
+    return {...availability,drivers:shift.drivers,driver_defaults:shift.driver_defaults,saved:shift.saved,workers:[],crews:[],pump_defaults:[],pump_operator_defaults:{}};
+  }
   if(path.startsWith('/api/laboratory'))return laboratoryApi({path,method,url,u,res,body:()=>body(req,200000)});
   if(path.startsWith('/api/technical-tickets'))return technicalTicketsApi({path,method,url,u,res,body:()=>body(req,3200000)});
   if(path.startsWith('/api/equipment-maintenance'))return equipmentMaintenanceApi({path,method,url,u,body:()=>body(req)});
@@ -766,9 +792,9 @@ async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, re
   if (path === '/api/report' && method === 'GET') {
     const from = date(url.searchParams.get('from')), to = date(url.searchParams.get('to'));
     if (from > to) fail('A data inicial deve ser anterior à final.');
-    const seller = u.role === 'vendedor' ? u.id : Number(url.searchParams.get('seller') || 0);
-    const type = url.searchParams.get('type') || '';
-    const status = url.searchParams.get('status') || '';
+    const seller = u.role === 'vendedor' ? u.id : weighing ? 0 : Number(url.searchParams.get('seller') || 0);
+    const type = weighing ? '' : url.searchParams.get('type') || '';
+    const status = weighing ? '' : url.searchParams.get('status') || '';
     return await withCustomerCodes(await query(`SELECT a.*,u.name seller_name,p.name pump_name FROM appointments a JOIN users u ON u.id=a.seller_id LEFT JOIN pumps p ON p.id=a.pump_id WHERE date BETWEEN ? AND ? AND (?=0 OR seller_id=?) AND (?='' OR type=?) AND ((?='' AND a.status<>'cancelado') OR a.status=?) ORDER BY date,start`, from, to, seller, seller, type, type, status, status));
   }
   if (path === '/api/users' && method === 'GET') {

@@ -461,3 +461,139 @@ test('vendedor da Concresuper consulta a programação da própria filial sem ac
     await rm(dir,{recursive:true,force:true});
   }
 });
+
+test('Balança Produção consulta a agenda da sua filial e gerencia somente escalas de CBs',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'concretlog-multi-balanca-'));
+  const server=await start(join(dir,'cascavel.sqlite'),true);
+  try {
+    async function expect(path,options,status=200) {
+      const result=await server.request(path,options);
+      assert.equal(result.status,status,(options?.method||'GET')+' '+path+' '+JSON.stringify(result.data));
+      return result;
+    }
+    const {cookie:admin}=await expect('/bootstrap',{method:'POST',body:{
+      name:'Programador Teste',username:'programador.balanca',password
+    }});
+    const unit='toledo',otherUnit='cascavel',role='balanca_producao',username='balanca.teste',branch='pacaembu';
+    const today=new Intl.DateTimeFormat('en-CA',{
+      timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'
+    }).format(new Date());
+    const tomorrow=new Date(Date.parse(today+'T12:00:00Z')+86400000).toISOString().slice(0,10);
+    const dateRange=(from,to=from)=>'?from='+from+'&to='+to;
+    const {data:account}=await expect('/users',{cookie:admin,method:'POST',body:{
+      name:'Balança Teste',username,password,role,unitId:unit
+    }});
+    async function addDelivery(location,day,customer) {
+      const {data:seller}=await expect('/users',{cookie:admin,unit:location,method:'POST',body:{
+        name:'Vendedor '+customer,username:'vendedor.'+customer.toLowerCase(),password,role:'vendedor',unitId:location
+      }});
+      const {data:booking}=await expect('/appointments',{cookie:admin,unit:location,method:'POST',body:{
+        customer,work_name:'Obra da balança',work:'Rua Exemplo, 42',date:day,start:'07:00',duration:60,type:'convencional',
+        planned_volume:24,gravel:'1+0',resistance:'30 MPa',piece:'Laje',seller_id:seller.id
+      }});
+      return booking.id;
+    }
+    const todayId=await addDelivery(unit,today,'Hoje');
+    const tomorrowId=await addDelivery(unit,tomorrow,'Amanha');
+    await addDelivery(otherUnit,tomorrow,'Outra');
+    const manager={cookie:admin,unit,method:'POST'};
+    const {data:driver}=await expect('/shifts/drivers',{...manager,body:{name:'Motorista dos CBs'}});
+    const {data:cb}=await expect('/equipment-maintenance/equipment',{...manager,body:{code:'99',capacity_m3:9,branch}});
+    const {data:pump}=await expect('/pumps',{...manager,body:{name:'BL 991',branch}});
+    const {data:operator}=await expect('/shifts/workers',{...manager,body:{name:'Operador já escalado',role:'operador'}});
+    const pumpRows=[{pump_id:pump.id,operator_id:operator.id,time:'07:00'}];
+    const {data:pumpSchedule}=await expect('/shifts',{...manager,body:{
+      date:tomorrow,branch,kind:'bomba',expected_revision:0,drivers:[],pumps:pumpRows,notes:'Bombas preservadas'
+    }});
+    const shiftPath='/shifts/'+pumpSchedule.id;
+
+    const login=await expect('/login',{method:'POST',body:{username,password,unitId:unit}});
+    assert.equal(login.data.user.mustChangePassword,true);
+    await expect('/appointments'+dateRange(tomorrow),{cookie:login.cookie,unit},403);
+    const {cookie}=await expect('/change-password',{cookie:login.cookie,unit,method:'POST',body:{
+      currentPassword:password,newPassword:personalPassword
+    }});
+    await expect('/login',{method:'POST',body:{username,password:personalPassword,unitId:otherUnit}},403);
+    const {data:session}=await expect('/session',{cookie});
+    assert.equal(session.user.id,account.id);
+    assert.equal(session.user.role,role);
+    assert.equal(session.unitId,unit);
+    assert.deepEqual(session.units.map(row=>row.id),[unit]);
+    await expect('/meta',{cookie,unit});
+    await expect('/agenda-version',{cookie,unit});
+    const {data:agenda}=await expect('/appointments'+dateRange(today,tomorrow),{cookie,unit});
+    assert.deepEqual(agenda.map(row=>row.id),[todayId,tomorrowId]);
+    const {data:deliveryList}=await expect('/report'+dateRange(tomorrow),{cookie,unit});
+    assert.deepEqual(deliveryList.map(row=>row.customer),['AMANHA']);
+    assert.equal(deliveryList[0].planned_volume,24);
+    for(const range of [dateRange(today),dateRange(today,tomorrow),dateRange(tomorrow,today)]) {
+      await expect('/report'+range,{cookie,unit},403);
+    }
+    for(const route of ['/appointments'+dateRange(tomorrow),'/report'+dateRange(tomorrow)]) {
+      await expect(route,{cookie,unit:otherUnit},403);
+    }
+    for(const route of ['/users','/customers','/shifts/registries','/appointments/'+tomorrowId]) {
+      await expect(route,{cookie,unit},403);
+    }
+    await expect('/pumps',{cookie,unit,method:'POST',body:{name:'Bomba proibida'}},403);
+    await expect('/shifts/drivers',{cookie,unit,method:'POST',body:{name:'Motorista proibido'}},403);
+    await expect('/appointments/'+tomorrowId,{cookie,unit,method:'PATCH',body:{delivered_volume:24}},403);
+
+    const dateQuery='?date='+tomorrow+'&branch='+branch;
+    const context='/shifts/context'+dateQuery;
+    const availability='/shifts/availability'+dateQuery;
+    const cards='/shifts/cards?branch='+branch;
+    const history='/shifts'+dateRange(tomorrow)+'&branch='+branch;
+    const reads=[context,availability,cards,history,shiftPath+'?branch='+branch];
+    for(const endpoint of reads) {
+      await expect(endpoint,{cookie,unit},403);
+      await expect(endpoint+'&kind=bomba',{cookie,unit},403);
+    }
+    await expect(context+'&kind=cb',{cookie,unit:otherUnit},403);
+    const {data:draft}=await expect(context+'&kind=cb',{cookie,unit});
+    const {data:available}=await expect(availability+'&kind=cb',{cookie,unit});
+    assert(draft.drivers.some(row=>row.id===driver.id));
+    assert(available.cbs.some(row=>row.id===cb.id&&row.available));
+    assert.equal(draft.saved,null);
+    for(const view of [draft,available]) {
+      for(const field of ['pumps','works','workers','crews','pump_defaults']) assert.deepEqual(view[field]??[],[]);
+    }
+    const payload={date:tomorrow,branch,kind:'cb',expected_revision:0,
+      drivers:[{driver_id:driver.id,cb_id:cb.id,time:'07:00'}],pumps:[],notes:'CB inicial'};
+    for(const data of [
+      {...payload,kind:undefined},
+      {...payload,kind:'bomba',drivers:[],pumps:pumpRows},
+      {...payload,kind:undefined,pumps:pumpRows},
+      {...payload,pumps:pumpRows}
+    ]) {
+      await expect('/shifts',{cookie,unit,method:'POST',body:data},403);
+    }
+    const {data:created}=await expect('/shifts',{cookie,unit,method:'POST',body:payload});
+    assert.equal(created.id,pumpSchedule.id);
+    assert.equal(created.revision,1);
+    assert.deepEqual(created.pumps,[]);
+    const {data:revised}=await expect('/shifts',{cookie,unit,method:'POST',body:{
+      ...payload,expected_revision:1,drivers:[{...payload.drivers[0],time:'07:20'}],notes:'CB revisado'
+    }});
+    assert.equal(revised.revision,2);
+    for(const endpoint of [cards,history]) {
+      const {data:documents}=await expect(endpoint+'&kind=cb',{cookie,unit});
+      assert.deepEqual(documents.map(row=>[row.id,row.kind,row.revision]),[[created.id,'cb',2]]);
+    }
+    const {data:preview}=await expect(shiftPath+'?kind=cb',{cookie,unit});
+    assert.equal(preview.notes,'CB revisado');
+    assert.equal(preview.drivers[0].time,'07:20');
+    assert.deepEqual(preview.versions.map(row=>row.version),[2,1]);
+    assert.deepEqual(preview.pumps,[]);
+    const {data:previous}=await expect(shiftPath+'?kind=cb&version=1',{cookie,unit});
+    assert.equal(previous.notes,'CB inicial');
+    assert.equal(previous.drivers[0].time,'07:00');
+    const {data:pumps}=await expect(shiftPath+'?kind=bomba',{cookie:admin,unit});
+    assert.equal(pumps.revision,1);
+    assert.equal(pumps.notes,'Bombas preservadas');
+    assert.deepEqual(pumps.pumps,pumpSchedule.pumps);
+  } finally {
+    await server.stop();
+    await rm(dir,{recursive:true,force:true});
+  }
+});

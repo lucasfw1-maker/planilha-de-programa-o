@@ -26,7 +26,8 @@ const concresuperRoleNames = {
  analista_manutencao:'Analista de manutenção',
  gerente_manutencao:'Gerente de manutenção',
  gerente_producao:'Gerente de Produção',
- supervisor_operacional:'Supervisor Operacional'
+ supervisor_operacional:'Supervisor Operacional',
+ balanca_producao:'Balança Produção'
 };
 const roleNames = {laboratorista:'Laboratorista',auxiliar_laboratorio:'Auxiliar de Laboratório',gerente_concresuper:'Gerente Concresuper',engenharia:'Engenharia',gerente_engenharia:'Gerente Engenharia',manutencao:'Programador de manutenção',programador:'Programador',controlador:'Controlador de logística',gerente:'Gerente',vendedor:'Vendedor',...concresuperRoleNames};
 const assignableRoles = () => Object.entries(roleNames).filter(([role]) => role !== 'programador' && (state.availableRoles ? state.availableRoles.includes(role) : !Object.hasOwn(concresuperRoleNames,role)));
@@ -258,21 +259,27 @@ function monthRange(date) {
   return [date.slice(0,8)+'01',`${last.getFullYear()}-${String(last.getMonth()+1).padStart(2,'0')}-${String(last.getDate()).padStart(2,'0')}`];
 }
 let pageLoadGeneration=0,refreshGeneration=0,managementGoalGeneration=0;
+const shiftPages=['shiftRoster','shiftEditor','shiftHistory','shiftReport'];
 function permissionRole(){return state.user?.permissionRole||state.user?.role;}
-function isScheduleViewer(){return permissionRole()==='consulta_programacao';}
+function isProductionWeighbridge(){return state.user?.role==='balanca_producao';}
+function isScheduleViewer(){return permissionRole()==='consulta_programacao'||isProductionWeighbridge();}
 function backgroundRefreshAllowed(){const resolve=$('#ticket-answer-form [name=resolve]');return !modal.open&&!document.activeElement?.matches('input,select,textarea')&&!$('#ticket-answer-form textarea')?.value&&!$('#ticket-answer-form [type=file]')?.files.length&&(!resolve||resolve.checked===resolve.defaultChecked);}
 async function loadScheduleViewer(options) {
- if(state.page!=='agenda'&&state.page!=='next')state.page='agenda';
- const generation=++pageLoadGeneration,page=state.page,isAgenda=page==='agenda',date=loadingReportDate();
+ const generation=++pageLoadGeneration,page=state.page,isAgenda=page==='agenda';
+ const date=isProductionWeighbridge()?shift(today(),1):loadingReportDate();
  const [from,to]=isAgenda?range():[date,date];
  const path=isAgenda?'/appointments':'/report';
  const [meta,agendaVersion,rows]=await Promise.all([api('/meta'),api('/agenda-version'),api(path+'?'+new URLSearchParams({from,to}))]);
  if(generation!==pageLoadGeneration||page!==state.page||(options.canCommit&&!options.canCommit()))return false;
  Object.assign(state,{meta,agendaVersion,requests:[],appointments:isAgenda?rows:[],report:isAgenda?[]:rows,maintenances:[],equipmentCalendar:[],loadingEquipmentMaintenance:[]});
+ if(!isAgenda&&isProductionWeighbridge())state.loadingDate=date;
  return true;
 }
 async function load(options={}) {
- if(isScheduleViewer())return loadScheduleViewer(options);
+ if(isScheduleViewer()&&!(isProductionWeighbridge()&&shiftPages.includes(state.page))){
+  if(state.page!=='agenda'&&state.page!=='next')state.page='agenda';
+  return loadScheduleViewer(options);
+ }
  if(labOperator()&&!['laboratory','labSpecimens','labMoisture','labMoldingSheet'].includes(state.page))state.page='laboratory';
  if(engineeringRole()&&!['tickets','ticketView','ticketReport','ticketLabDocument',...labPages].includes(state.page))state.page='tickets';
  if(state.user.role==='manutencao'&&!['equipmentMaintenance','maintenanceReport'].includes(state.page))state.page='equipmentMaintenance';
@@ -290,12 +297,18 @@ async function load(options={}) {
   if(page==='pumpPrograms')fetchState('pumpPrograms','/pump-programs?'+new URLSearchParams(state.pumpProgramFilters));
   if(page==='pumpProgramReport')fetchState('pumpProgramReport','/pump-programs/'+state.selectedPumpProgramId+(state.pumpProgramVersion?'?version='+state.pumpProgramVersion:''));
  }
- if(['shiftRoster','shiftEditor','shiftHistory','shiftReport'].includes(page)&&isManager()){
+ if(shiftPages.includes(page)&&canShift()){
   state.shiftDate??=shift(today(),1);state.shiftBranch??='pacaembu';
-  if(page==='shiftRoster')fetchState('shiftSavedCards','/shifts/cards?'+new URLSearchParams({branch:state.shiftBranch,all:'1'}));
-  if(page==='shiftEditor')fetchState('shiftContext','/shifts/context?'+new URLSearchParams({date:state.shiftDate,branch:state.shiftBranch,kind:state.shiftKind||'cb',all:'1'}));
-  if(page==='shiftHistory'){state.shiftHistoryFilters??={from:monthRange(today())[0],to:monthRange(today())[1],branch:state.shiftBranch,kind:state.shiftKind||'cb'};fetchState('shiftHistory','/shifts?'+new URLSearchParams({...state.shiftHistoryFilters,all:'1'}));}
-  if(page==='shiftReport')fetchState('shiftReport','/shifts/'+state.selectedShiftId+'?'+new URLSearchParams({kind:state.shiftKind||'cb',...(state.shiftReportVersion?{version:state.shiftReportVersion}:{})}));
+  const cbOnly=isProductionWeighbridge();
+  if(cbOnly)state.shiftKind='cb';
+  const kind=state.shiftKind||'cb';
+  if(page==='shiftRoster')fetchState('shiftSavedCards','/shifts/cards?'+new URLSearchParams({branch:state.shiftBranch,all:'1',...(cbOnly?{kind}:{})}));
+  if(page==='shiftEditor')fetchState('shiftContext','/shifts/context?'+new URLSearchParams({date:state.shiftDate,branch:state.shiftBranch,kind,all:'1'}));
+  if(page==='shiftHistory'){
+   state.shiftHistoryFilters??={from:monthRange(today())[0],to:monthRange(today())[1],branch:state.shiftBranch,kind};
+   fetchState('shiftHistory','/shifts?'+new URLSearchParams({...state.shiftHistoryFilters,...(cbOnly?{kind}:{}),all:'1'}));
+  }
+  if(page==='shiftReport')fetchState('shiftReport','/shifts/'+state.selectedShiftId+'?'+new URLSearchParams({kind,...(state.shiftReportVersion?{version:state.shiftReportVersion}:{})}));
  }
  if(page==='tickets')fetchState('technicalTickets','/technical-tickets?status=todos');
  if(page==='ticketView')fetchState('ticketDetail','/technical-tickets/'+state.selectedTicketId);
@@ -399,9 +412,10 @@ function navGroup(page,name,ico,children){
 function render() {
   state.navGroups??={};
   if(state.navPage!==state.page){if(['agenda','requests','next','shiftRoster','shiftEditor','shiftHistory','shiftReport','pumpPrograms','pumpProgramReport'].includes(state.page))state.navGroups.agenda=true;if(['customers','contracts','contractReport','customerContractReport'].includes(state.page))state.navGroups.customers=true;if(labPages.includes(state.page))state.navGroups.laboratory=true;state.navPage=state.page;}
-  const readOnly=isScheduleViewer();
+  const weighbridge=isProductionWeighbridge(),readOnly=isScheduleViewer();
+  const scheduleNav=nav('agenda','Agenda de obras','calendar')+nav('next',weighbridge?'Agenda de amanhã':'Agenda de carregamentos','truck')+(weighbridge?nav('shiftRoster','Escala de motoristas CB','users'):'');
   const pending=readOnly?0:bookingInformationPendingCount()+appointmentChangePendingCount()+(canTickets()?ticketPendingCount():0)+state.requests.filter(r=>r.status==='pendente').length+maintenancePendingCount(state.user.role==='manutencao'?'maintenance':'logistics');
-  app.innerHTML=`<div class="shell"><aside class="sidebar">${brand()}<div class="nav-caption">OPERAÇÃO</div><nav>${readOnly?nav('agenda','Agenda de obras','calendar')+nav('next','Agenda de carregamentos','truck'):labOperator()?labNavigation():engineeringRole()?nav('tickets','Chamados Técnico/Comercial','request',ticketPendingCount())+labNavigation():state.user.role==='manutencao'?nav('equipmentMaintenance','Manutenção','wrench'):`${nav('home','Início','home')}${navGroup('agenda','Agenda de obras','calendar',nav('requests',isManager()?'Solicitações':'Minhas solicitações','request',pending)+(isManager()?nav('next','Agenda de amanhã','truck')+nav('shiftRoster','Escala','users')+nav('pumpPrograms','Programação Equipamentos','boomTruck'):''))}${nav(['changes','production'].includes(state.page)?state.page:'reports','Relatórios','chart')}${navGroup('customers','Clientes','users',isManager()?nav('contracts','Contratos Ativos','request'):'')}${canManageProduction()?nav('management','Gerência','pump'):''}${canMaintenance()?nav('equipmentMaintenance','Manutenção','wrench'):''}${canTickets()?nav('tickets','Chamados Técnico/Comercial','request',ticketPendingCount()):''}${canLab()?labNavigation():''}${state.user.role==='programador'?nav('settings','Configurações','settings'):''}`}<button class="nav-item" id="my-password">${icon('settings')} Alterar senha</button></nav><div class="sidebar-bottom"><div class="unit-tag">UNIDADE ATUAL${state.units?.length>1?unitSwitcher('unit-switch-sidebar','Unidade atual'):`<strong>${esc(unitLabel())}</strong>`}</div><div class="user-box">${readOnly?profileAvatar(state.user.id,state.user.name):`<button class="profile-photo-button" id="my-photo" aria-label="Alterar foto de perfil">${profileAvatar(state.user.id,state.user.name)}</button>`}<div><strong>${state.user.role==='programador'?programmerCrown+' ':''}${esc(state.user.name)}</strong><small>${roleNames[state.user.role]}</small></div><button class="logout" data-logout aria-label="Sair">${icon('logout')}</button></div></div></aside><main class="main"><header class="topbar"><div class="breadcrumb">Operação ${icon('right')} <strong>${({shiftRoster:'Escala',shiftEditor:'Montar escala',shiftHistory:'Escalas salvas',shiftReport:'Prévia da escala',home:'Início',agenda:'Agenda de obras',requests:'Solicitações',reports:'Relatórios',next:readOnly?'Agenda de carregamentos':'Agenda de amanhã',settings:'Configurações',changes:'Cancelamentos e remarcações',customers:'Clientes',contracts:'Contratos Ativos',contractReport:'Relatório de contratos',customerContractReport:'Relatório do cliente',production:'Produção e metas',laboratory:'Laboratório',labSpecimens:'CPs e rompimentos',labDocuments:'Laudos',labDocument:'Laudo laboratorial',labReports:'Relatórios do laboratório',labMoisture:'Umidade da areia',labMoldingSheet:'Ficha de moldagem',labTrials:'Ensaios',labTrial:'Detalhes do ensaio',labTrialMaterials:'Cimentos e aditivos',labTrialReport:'Relatório de ensaio',ticketLabDocument:'Laudo do chamado',tickets:'Chamados Técnico/Comercial',ticketView:'Detalhes do chamado',ticketReport:'Relatório de chamados',equipmentMaintenance:'Manutenção',maintenanceInbox:'Negociação de manutenções',maintenanceReport:'Relatório de manutenção',management:'Gerência'})[state.page]}</strong></div><div class="top-actions">${readOnly?'':`<button class="top-profile" id="top-profile" aria-label="Meu perfil">${profileAvatar(state.user.id,state.user.name)}<span>${esc(state.user.name.split(' ')[0])}</span></button>`}<span class="live"><i class="dot"></i> ${esc(unitLabel())}</span>${readOnly?'':`<button class="icon-only" id="notifications" aria-label="Notificações">${icon('bell')}${pending?`<span class="badge pendente">${pending}</span>`:''}</button>`}<button class="icon-only mobile-password" id="mobile-password" aria-label="Alterar minha senha">${icon('settings')}</button><button class="icon-only" data-logout aria-label="Sair">${icon('logout')}</button></div></header><div class="content"><div class="branch-tabs"><button class="branch-tab${state.units?.length>1?' branch-tab-with-switch':''}" type="button">${icon('pin')} ${esc(unitLabel())}</button>${state.units?.length>1?unitSwitcher('unit-switch-mobile','Trocar unidade'):''}<span class="branch-note">Unidade de programação</span>${state.page==='home'?'<div id="online-users" class="online-users" role="group" aria-label="Usuários online"></div>':''}</div><section id="page-content">${pageContent()}</section><footer class="footer-note"><span>ConcretLog · Tecnologia que move o concreto</span><span>Horários locais de ${esc(unitName())} · UTC−3</span></footer></div></main></div>`;
+  app.innerHTML=`<div class="shell"><aside class="sidebar">${brand()}<div class="nav-caption">OPERAÇÃO</div><nav>${readOnly?scheduleNav:labOperator()?labNavigation():engineeringRole()?nav('tickets','Chamados Técnico/Comercial','request',ticketPendingCount())+labNavigation():state.user.role==='manutencao'?nav('equipmentMaintenance','Manutenção','wrench'):`${nav('home','Início','home')}${navGroup('agenda','Agenda de obras','calendar',nav('requests',isManager()?'Solicitações':'Minhas solicitações','request',pending)+(isManager()?nav('next','Agenda de amanhã','truck')+nav('shiftRoster','Escala','users')+nav('pumpPrograms','Programação Equipamentos','boomTruck'):''))}${nav(['changes','production'].includes(state.page)?state.page:'reports','Relatórios','chart')}${navGroup('customers','Clientes','users',isManager()?nav('contracts','Contratos Ativos','request'):'')}${canManageProduction()?nav('management','Gerência','pump'):''}${canMaintenance()?nav('equipmentMaintenance','Manutenção','wrench'):''}${canTickets()?nav('tickets','Chamados Técnico/Comercial','request',ticketPendingCount()):''}${canLab()?labNavigation():''}${state.user.role==='programador'?nav('settings','Configurações','settings'):''}`}<button class="nav-item" id="my-password">${icon('settings')} Alterar senha</button></nav><div class="sidebar-bottom"><div class="unit-tag">UNIDADE ATUAL${state.units?.length>1?unitSwitcher('unit-switch-sidebar','Unidade atual'):`<strong>${esc(unitLabel())}</strong>`}</div><div class="user-box">${readOnly?profileAvatar(state.user.id,state.user.name):`<button class="profile-photo-button" id="my-photo" aria-label="Alterar foto de perfil">${profileAvatar(state.user.id,state.user.name)}</button>`}<div><strong>${state.user.role==='programador'?programmerCrown+' ':''}${esc(state.user.name)}</strong><small>${roleNames[state.user.role]}</small></div><button class="logout" data-logout aria-label="Sair">${icon('logout')}</button></div></div></aside><main class="main"><header class="topbar"><div class="breadcrumb">Operação ${icon('right')} <strong>${({shiftRoster:weighbridge?'Escala de motoristas CB':'Escala',shiftEditor:'Montar escala',shiftHistory:'Escalas salvas',shiftReport:'Prévia da escala',home:'Início',agenda:'Agenda de obras',requests:'Solicitações',reports:'Relatórios',next:readOnly&&!weighbridge?'Agenda de carregamentos':'Agenda de amanhã',settings:'Configurações',changes:'Cancelamentos e remarcações',customers:'Clientes',contracts:'Contratos Ativos',contractReport:'Relatório de contratos',customerContractReport:'Relatório do cliente',production:'Produção e metas',laboratory:'Laboratório',labSpecimens:'CPs e rompimentos',labDocuments:'Laudos',labDocument:'Laudo laboratorial',labReports:'Relatórios do laboratório',labMoisture:'Umidade da areia',labMoldingSheet:'Ficha de moldagem',labTrials:'Ensaios',labTrial:'Detalhes do ensaio',labTrialMaterials:'Cimentos e aditivos',labTrialReport:'Relatório de ensaio',ticketLabDocument:'Laudo do chamado',tickets:'Chamados Técnico/Comercial',ticketView:'Detalhes do chamado',ticketReport:'Relatório de chamados',equipmentMaintenance:'Manutenção',maintenanceInbox:'Negociação de manutenções',maintenanceReport:'Relatório de manutenção',management:'Gerência'})[state.page]}</strong></div><div class="top-actions">${readOnly?'':`<button class="top-profile" id="top-profile" aria-label="Meu perfil">${profileAvatar(state.user.id,state.user.name)}<span>${esc(state.user.name.split(' ')[0])}</span></button>`}<span class="live"><i class="dot"></i> ${esc(unitLabel())}</span>${readOnly?'':`<button class="icon-only" id="notifications" aria-label="Notificações">${icon('bell')}${pending?`<span class="badge pendente">${pending}</span>`:''}</button>`}<button class="icon-only mobile-password" id="mobile-password" aria-label="Alterar minha senha">${icon('settings')}</button><button class="icon-only" data-logout aria-label="Sair">${icon('logout')}</button></div></header><div class="content"><div class="branch-tabs"><button class="branch-tab${state.units?.length>1?' branch-tab-with-switch':''}" type="button">${icon('pin')} ${esc(unitLabel())}</button>${state.units?.length>1?unitSwitcher('unit-switch-mobile','Trocar unidade'):''}<span class="branch-note">Unidade de programação</span>${state.page==='home'?'<div id="online-users" class="online-users" role="group" aria-label="Usuários online"></div>':''}</div><section id="page-content">${pageContent()}</section><footer class="footer-note"><span>ConcretLog · Tecnologia que move o concreto</span><span>Horários locais de ${esc(unitName())} · UTC−3</span></footer></div></main></div>`;
   bindShell();bindPage();renderOnlineUsers();
 }
 function pageContent() {return ({pumpPrograms:pumpProgramsPage,pumpProgramReport:pumpProgramReportPage,shiftRoster:shiftRosterPage,shiftEditor:shiftEditorPage,shiftHistory:shiftHistoryPage,shiftReport:shiftReportPage,labTrials:labTrialsPage,labTrial:labTrialPage,labTrialMaterials:labTrialMaterialsPage,labTrialReport:labTrialPage,laboratory:labSamplesPage,labSpecimens:labSpecimensPage,labDocuments:labDocumentsPage,labDocument:labDocumentPage,labReports:labReportPage,labMoisture:labMoisturePage,labMoldingSheet:labMoldingSheetPage,ticketLabDocument:labDocumentPage,tickets:ticketsPage,ticketView:ticketViewPage,ticketReport:ticketReportPage,home:homePage,agenda:agendaPage,requests:requestsPage,reports:reportPage,next:nextPage,settings:settingsPage,changes:changesPage,customers:customersPage,contracts:contractsPage,contractReport:contractReportPage,customerContractReport:customerContractReportPage,production:productionReportPage,equipmentMaintenance:equipmentMaintenancePage,maintenanceInbox:maintenanceInboxPage,maintenanceReport:maintenanceReportPage,management:managementPage})[state.page]();}
@@ -498,8 +512,12 @@ function detailTable(rows) {
   return `<div class="table-wrap"><table><thead><tr><th>DATA / HORA</th><th>CLIENTE / OBRA</th><th>VENDEDOR</th><th>ENTREGA</th><th>PROGRAMADO</th><th>ENTREGUE</th><th>STATUS</th></tr></thead><tbody>${rows.map(a=>`<tr><td>${fmt(a.date)}<small>${a.start} — ${endTime(a)}</small></td><td><strong>${esc(customerName(a.customer))}</strong>${reportWorkName(a)?`<small>${esc(reportWorkName(a))}</small>`:''}<small>${esc(addressName(a.work))}</small>${a.piece?`<small>${esc(displayPiece(a.piece))}</small>`:''}${a.slump?`<small>${esc(displaySlump(a.slump))}</small>`:''}</td><td>${sellerIdentity(a.seller_id,a.seller_name)}</td><td>${esc(a.pump_name||'Convencional')}</td><td>${num(a.planned_volume)} m³</td><td>${a.delivered_volume===null?'<span class="muted">Não informado</span>':num(a.delivered_volume)+' m³'}</td><td>${badge(a.status)}</td></tr>`).join('')||'<tr><td colspan="7"><div class="empty">Nenhuma obra encontrada.</div></td></tr>'}</tbody></table></div>`;
 }
 function nextPage() {
-  const rows=state.report,date=loadingReportDate(),isTomorrow=date===shift(today(),1),readOnly=isScheduleViewer();
-  return heading(isTomorrow&&!readOnly?'Agenda de amanhã':'Agenda de carregamentos',`${fmt(date,{weekday:'long',day:'numeric',month:'long',year:'numeric'})} · ${unitLabel('Cascavel – PR')}`,`<button id="loading-report-date">${icon('calendar')} Outras datas</button>${!isTomorrow?moduleHomeButton('loading-report-tomorrow','Voltar para amanhã'):''}${readOnly?'':`<button id="export">${icon('export')} Exportar CSV</button><button class="primary" id="print">Imprimir programação</button>`}`)+reportHeader('Programação de carregamentos',fmt(date,{day:'numeric',month:'long',year:'numeric'}))+`${readOnly?'':'<div class="notice no-print">Relatório para preparar os carregamentos. Exportação genérica em CSV; a importação direta depende do formato aceito pelo sistema da concreteira.</div>'}<div class="panel">${reportTotals(rows,{showMissing:false})}<div class="table-wrap"><table><thead><tr><th>HORÁRIO</th><th>CLIENTE / OBRA</th><th>ENTREGA</th><th>CONCRETO</th><th>VOLUME / VIAGENS</th><th>VENDEDOR / OBSERVAÇÕES</th><th>CONTATO</th></tr></thead><tbody>${rows.map(a=>`<tr><td>${a.start}<small>Até ${endTime(a)}</small></td><td><strong>${esc(commercialTitle(a))}</strong>${reportWorkName(a)?`<small>${esc(reportWorkName(a))}</small>`:''}<small>${esc(addressName(a.work))}</small><small>${esc(displayPiece(a.piece))}</small></td><td>${esc(a.pump_name||'Convencional')}</td><td>${esc(displayResistance(a.resistance))}<small>${esc(displayGravel(a.gravel))}</small><small>${esc(displaySlump(a.slump))}</small></td><td>${num(a.planned_volume)} m³<small>${a.trips} viagens previstas</small><small>${CBEstimate.requiredCBs(a)} ${CBEstimate.requiredCBs(a)===1?'CB reservado':'CBs reservados'}</small></td><td>${sellerIdentity(a.seller_id,a.seller_name)}<small>${esc(a.notes||'Sem observações')}</small></td><td class="report-contact">${contactDisplay(a)}</td></tr>`).join('')||'<tr><td colspan="7"><div class="empty">Não há obras programadas para esta data.</div></td></tr>'}</tbody></table></div></div>`+(readOnly?'':loadingMaintenanceTable());
+  const rows=state.report,date=loadingReportDate(),isTomorrow=date===shift(today(),1);
+  const weighbridge=isProductionWeighbridge(),readOnly=isScheduleViewer();
+  const dateActions=weighbridge?'':`<button id="loading-report-date">${icon('calendar')} Outras datas</button>${!isTomorrow?moduleHomeButton('loading-report-tomorrow','Voltar para amanhã'):''}`;
+  const csvAction=readOnly?'':`<button id="export">${icon('export')} Exportar CSV</button>`;
+  const printAction=readOnly&&!weighbridge?'':'<button class="primary" id="print">Imprimir programação</button>';
+  return heading(weighbridge||isTomorrow&&!readOnly?'Agenda de amanhã':'Agenda de carregamentos',`${fmt(date,{weekday:'long',day:'numeric',month:'long',year:'numeric'})} · ${unitLabel('Cascavel – PR')}`,dateActions+csvAction+printAction)+reportHeader('Programação de carregamentos',fmt(date,{day:'numeric',month:'long',year:'numeric'}))+`${readOnly?'':'<div class="notice no-print">Relatório para preparar os carregamentos. Exportação genérica em CSV; a importação direta depende do formato aceito pelo sistema da concreteira.</div>'}<div class="panel">${reportTotals(rows,{showMissing:false})}<div class="table-wrap"><table><thead><tr><th>HORÁRIO</th><th>CLIENTE / OBRA</th><th>ENTREGA</th><th>CONCRETO</th><th>VOLUME / VIAGENS</th><th>VENDEDOR / OBSERVAÇÕES</th><th>CONTATO</th></tr></thead><tbody>${rows.map(a=>`<tr><td>${a.start}<small>Até ${endTime(a)}</small></td><td><strong>${esc(commercialTitle(a))}</strong>${reportWorkName(a)?`<small>${esc(reportWorkName(a))}</small>`:''}<small>${esc(addressName(a.work))}</small><small>${esc(displayPiece(a.piece))}</small></td><td>${esc(a.pump_name||'Convencional')}</td><td>${esc(displayResistance(a.resistance))}<small>${esc(displayGravel(a.gravel))}</small><small>${esc(displaySlump(a.slump))}</small></td><td>${num(a.planned_volume)} m³<small>${a.trips} viagens previstas</small><small>${CBEstimate.requiredCBs(a)} ${CBEstimate.requiredCBs(a)===1?'CB reservado':'CBs reservados'}</small></td><td>${sellerIdentity(a.seller_id,a.seller_name)}<small>${esc(a.notes||'Sem observações')}</small></td><td class="report-contact">${contactDisplay(a)}</td></tr>`).join('')||'<tr><td colspan="7"><div class="empty">Não há obras programadas para esta data.</div></td></tr>'}</tbody></table></div></div>`+(readOnly?'':loadingMaintenanceTable());
 }
 function canManageTeamUser(user) {
   return user && state.user?.role==='programador' && user.id!==state.user.id && user.role!=='programador';
@@ -577,7 +595,13 @@ function bindPage() {
   $$('[data-information]').forEach(b=>b.onclick=()=>openCommercialInformation(Number(b.dataset.information)));
   $$('[data-booking]').forEach(b=>b.onclick=()=>editBooking(state.appointments.find(a=>a.id===Number(b.dataset.booking))));
   $$('[data-request]').forEach(b=>b.onclick=()=>requestDetails(state.requests.find(r=>r.id===Number(b.dataset.request))));
-  if($('#print'))$('#print').onclick=printReport;
+  if($('#print'))$('#print').onclick=async()=>{
+   if(weighbridgeReportDateChanged()){
+    await refresh();
+    if(weighbridgeReportDateChanged())return;
+   }
+   await printReport();
+  };
   if($('#export'))$('#export').onclick=state.page==='changes'?exportChanges:state.page==='production'?exportProduction:exportCsv;
   bindChangesAndCustomers();
   if($('#management-fleet-date'))$('#management-fleet-date').onchange=async e=>{if(e.target.value){state.managementDate=e.target.value;await refresh();}};
@@ -687,9 +711,12 @@ function showNotifications(changed) {
   addInformationNotifications();
   $$('[data-open-request]',modal).forEach(b=>b.onclick=()=>requestDetails(state.requests.find(r=>r.id===Number(b.dataset.openRequest))));
 }
+function weighbridgeReportDateChanged(){
+ return isProductionWeighbridge()&&state.page==='next'&&state.loadingDate!==shift(today(),1);
+}
 async function refreshAgendaWhenChanged() {
   const page=state.page,version=await api('/agenda-version');
-  if(page!==state.page||version.version===state.agendaVersion?.version||modal.open||document.activeElement?.matches('input,select,textarea')||$('#page-content')?.hasAttribute('aria-busy'))return;
+  if(page!==state.page||(version.version===state.agendaVersion?.version&&!weighbridgeReportDateChanged())||modal.open||document.activeElement?.matches('input,select,textarea')||$('#page-content')?.hasAttribute('aria-busy'))return;
   if(await load({canCommit:backgroundRefreshAllowed}))render();
 }
 function startPolling() {
@@ -702,7 +729,10 @@ function startPolling() {
     updateDeliveredVolumeWarnings();
     if(!state.user||labOperator()||polling)return;polling=true;
     try {
-      if(isScheduleViewer())return await refreshAgendaWhenChanged();
+      if(isScheduleViewer()){
+       if(state.page==='agenda'||state.page==='next')await refreshAgendaWhenChanged();
+       return;
+      }
       const summaries=await api('/notification-summary');
       state.bookingInformationSummary=summaries.bookingInformationSummary;updateMaintenanceNotifications();maybeShowInformationReminders();
       if(canTickets()){
