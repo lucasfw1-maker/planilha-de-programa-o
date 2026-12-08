@@ -12,8 +12,9 @@ const photo='data:image/jpeg;base64,/9j/2Q==';
 const cities=['cascavel','toledo','marechal','guaira','palotina','matelandia'];
 
 async function start(dbPath,multiUnit) {
+  const localDatabases=Object.fromEntries(cities.slice(1).map(unit=>[unit.toUpperCase()+'_TURSO_DATABASE_URL','']));
   const child=spawn(process.execPath,['server.mjs'],{
-    env:{...process.env,NODE_ENV:'test',TURSO_DATABASE_URL:'',TURSO_AUTH_TOKEN:'',VERCEL:'',STORAGE_BACKEND:'',ADMIN_SETUP_TOKEN:'',APP_ORIGIN:'',
+    env:{...process.env,...localDatabases,NODE_ENV:'test',TURSO_DATABASE_URL:'',TURSO_AUTH_TOKEN:'',VERCEL:'',STORAGE_BACKEND:'',ADMIN_SETUP_TOKEN:'',APP_ORIGIN:'',
       DB_PATH:dbPath,PORT:'0',HOST:'127.0.0.1',CONCRESUPER_PRODUCTION:'true',CONCRESUPER_MULTI_UNIT:multiUnit?'true':''},
     stdio:['ignore','pipe','pipe']
   });
@@ -278,6 +279,101 @@ test('relatório e indicadores consolidam somente as filiais autorizadas e mant�
     const session=await ok('/change-password',{cookie:seller.cookie,method:'POST',body:{currentPassword:password,newPassword:personalPassword}});
     assert.equal((await server.request(monthly+'&units=all',{cookie:session.cookie})).status,403);
     assert.equal((await server.request('/production/units?month='+month,{cookie:session.cookie})).status,403);
+  } finally {
+    await server.stop();
+    await rm(dir,{recursive:true,force:true});
+  }
+});
+
+test('novos perfis trocam de filial com permissões de gestão ou de consulta à programação',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'concretlog-multi-roles-'));
+  const server=await start(join(dir,'cascavel.sqlite'),true);
+  try {
+    async function expect(path,options,status=200) {
+      const result=await server.request(path,options);
+      assert.equal(result.status,status,(options?.method||'GET')+' '+path+' '+JSON.stringify(result.data));
+      return result;
+    }
+    const bootstrap=await expect('/bootstrap',{method:'POST',body:{name:'Programador Teste',username:'programador.perfis',password}});
+    const admin=bootstrap.cookie;
+    const unit='toledo',month='2027-03',day=month+'-05',range='?from='+day+'&to='+day;
+    const seller=(await expect('/users',{cookie:admin,method:'POST',body:{
+      name:'Vendedor dos testes de perfil',username:'vendedor.perfis',password,role:'vendedor',unitId:unit
+    }})).data.id;
+    const managementRoles=['supervisor_logistica','adm_comercial','gerente_producao'];
+    const viewingRoles=['analista_manutencao','gerente_manutencao','supervisor_operacional'];
+    const accounts=new Map();
+    for(const role of [...managementRoles,...viewingRoles]) {
+      const input={name:role,username:role+'.teste',password,role,unitId:'cascavel'};
+      const created=await expect('/users',{cookie:admin,method:'POST',body:input});
+      const login=await expect('/login',{method:'POST',body:{username:input.username,password,unitId:unit}});
+      const {cookie}=await expect('/change-password',{cookie:login.cookie,unit,method:'POST',body:{
+        currentPassword:password,newPassword:personalPassword
+      }});
+      const permissionRole=managementRoles.includes(role)?'gerente':'consulta_programacao';
+      for(const selected of [unit,'matelandia']) {
+        const {data:session}=await expect('/session',{cookie,unit:selected});
+        assert.equal(session.user.id,created.data.id);
+        assert.equal(session.user.role,role);
+        assert.equal(session.user.permissionRole,permissionRole);
+        assert.equal(session.unitId,selected);
+        assert.deepEqual(session.units.map(item=>item.id),cities);
+      }
+      await expect('/users',{cookie,unit},403);
+      accounts.set(role,cookie);
+    }
+
+    const bookings=[];
+    for(const [index,role] of managementRoles.entries()) {
+      const cookie=accounts.get(role);
+      const {data:pump}=await expect('/pumps',{cookie,unit,method:'POST',body:{name:'BL 90'+index}});
+      const {data:booking}=await expect('/appointments',{cookie,unit,method:'POST',body:{
+        customer:'Cliente teste '+index,work_name:'Obra Teste',work:'Rua Exemplo, 42',date:day,start:String(7+index).padStart(2,'0')+':00',
+        duration:60,type:'bomba',pump_id:pump.id,planned_volume:20,gravel:'1+0',resistance:'30 MPa',piece:'Laje',seller_id:seller
+      }});
+      bookings.push(booking.id);
+      await expect('/shifts/drivers',{cookie,unit,method:'POST',body:{name:'Motorista teste '+index}});
+      const volume=50+index;
+      await expect('/production',{cookie,unit,method:'PATCH',body:{month,volume}});
+      const {data:production}=await expect('/production?month='+month,{cookie,unit});
+      assert.equal(production.target,volume);
+    }
+    const {data:program}=await expect('/pump-programs',{cookie:admin,unit,method:'POST',body:{
+      date:day,pump_ids:null,token:'teste-perfis-programacao'
+    }});
+    assert.equal(program.ids.length,bookings.length);
+    const presenceRole='adm_comercial';
+    await expect('/presence',{cookie:accounts.get(presenceRole),unit,method:'POST',body:{
+      client_id:'teste-presenca-perfis',online:true
+    }});
+    const {data:presence}=await expect('/presence',{cookie:admin,unit});
+    assert(presence.users.some(row=>row.role===presenceRole));
+
+    for(const role of viewingRoles) {
+      const cookie=accounts.get(role);
+      await expect('/meta',{cookie,unit});
+      await expect('/agenda-version',{cookie,unit});
+      const {data:appointments}=await expect('/appointments'+range,{cookie,unit});
+      assert.deepEqual(appointments.map(row=>row.id),bookings);
+      const {data:separate}=await expect('/appointments'+range,{cookie,unit:'cascavel'});
+      assert.deepEqual(separate,[]);
+      const {data:report}=await expect('/report'+range,{cookie,unit});
+      assert.deepEqual(report.map(row=>row.id),bookings);
+      for(const endpoint of ['/appointments/'+bookings[0]+'/history','/appointments/'+bookings[0]+'/seller-photo',
+        '/presence','/customers','/shifts/registries','/production?month='+month,'/equipment-maintenance/report?all=1',
+        '/pump-programs'+range,'/pump-programs/'+program.ids[0]]) {
+        await expect(endpoint,{cookie,unit},403);
+      }
+      await expect('/appointments',{cookie,unit,method:'POST',body:{}},403);
+      await expect('/appointments/'+bookings[0],{cookie,unit,method:'PATCH',body:{delivered_volume:20}},403);
+      await expect('/production',{cookie,unit,method:'PATCH',body:{month,volume:400}},403);
+      await expect('/pump-programs',{cookie,unit,method:'POST',body:{date:day,pump_ids:null,token:'teste-denegado-programacao'}},403);
+    }
+    const {data:adminSession}=await expect('/session',{cookie:admin,unit});
+    assert.equal(adminSession.user.id,bootstrap.data.user.id);
+    assert.equal(adminSession.user.role,'programador');
+    const {data:allUsers}=await expect('/users',{cookie:admin,unit});
+    for(const role of accounts.keys()) assert(allUsers.some(row=>row.username===role+'.teste'&&row.role===role));
   } finally {
     await server.stop();
     await rm(dir,{recursive:true,force:true});

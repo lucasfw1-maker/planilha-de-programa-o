@@ -1,5 +1,5 @@
 'use strict';
-const canShift=()=>['programador','gerente','controlador','gerente_concresuper'].includes(state.user?.role);
+const canShift=()=>isManager();
 const shiftBranchName=b=>b==='aeroporto'?'Filial Aeroporto':'Filial Pacaembu';
 const shiftKindTitle=k=>k==='bomba'?'Escala de bombas':'Escala de motoristas';
 const shiftWorkerRoles={operador:'Operador de Bomba',ajudante:'Ajudante de Bomba',ambos:'Operador / ajudante'};

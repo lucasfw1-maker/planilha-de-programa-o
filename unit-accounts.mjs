@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { one, query, run, transaction, withUnit } from './storage.mjs';
-import { canAccessAllUnits, concresuperMultiUnit, DEFAULT_UNIT, UNITS, unitById } from './unit-scope.mjs';
+import { canAccessAllUnits, concresuperMultiUnit, DEFAULT_UNIT, isProgrammingViewer, operationalRole, UNITS, unitById } from './unit-scope.mjs';
 
 export const accountTable = concresuperMultiUnit ? 'unit_accounts' : 'users';
 export const sessionTable = concresuperMultiUnit ? 'unit_sessions' : 'sessions';
@@ -110,7 +110,8 @@ async function readProjectionSnapshot(unitId) {
   if (!Number.isSafeInteger(revision) || revision < 0) throw new Error('Revisão de contas indisponível.');
   const accounts = rows
     .filter(row => row.id !== null && (row.status === 'excluido' || canAccessAllUnits(row.role) || row.unit_id === unitId))
-    .map(({id,name,username,role,active,status,must_change}) => [id,name,username,role,active,status,must_change]);
+    // Local rows keep references valid. The central account authorizes read-only sessions.
+    .map(({id,name,username,role,active,status,must_change}) => [id,name,username,operationalRole(role),isProgrammingViewer(role)?0:active,status,must_change]);
   const fingerprint = createHash('sha256').update(JSON.stringify(accounts)).digest('hex');
   return {revision, accounts, fingerprint};
 }

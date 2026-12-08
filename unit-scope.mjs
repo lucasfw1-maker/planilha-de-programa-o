@@ -11,7 +11,24 @@ export const DEFAULT_UNIT = 'cascavel';
 export const concresuperProduction = process.env.CONCRESUPER_PRODUCTION === 'true';
 export const concresuperMultiUnit = concresuperProduction && process.env.CONCRESUPER_MULTI_UNIT === 'true';
 
-const globalRoles = new Set(['programador', 'gerente', 'gerente_concresuper', 'controlador', 'manutencao']);
+// Keep the actual roles in the central registry and use legacy roles in local projections.
+const operationalRoles = new Map([
+  ['supervisor_logistica', 'gerente'],
+  ['adm_comercial', 'gerente'],
+  ['gerente_producao', 'gerente'],
+  ['analista_manutencao', 'controlador'],
+  ['gerente_manutencao', 'controlador'],
+  ['supervisor_operacional', 'controlador']
+]);
+
+export const CONCRESUPER_ROLE_IDS = Object.freeze([...operationalRoles.keys()]);
+export const GLOBAL_UNIT_ROLES = Object.freeze([
+  'programador', 'gerente', 'gerente_concresuper', 'controlador', 'manutencao',
+  ...CONCRESUPER_ROLE_IDS
+]);
+const globalRoles = new Set(GLOBAL_UNIT_ROLES);
 
 export const unitById = id => UNITS.find(unit => unit.id === id);
 export const canAccessAllUnits = role => globalRoles.has(role);
+export const operationalRole = role => operationalRoles.get(role) ?? role;
+export const isProgrammingViewer = role => operationalRoles.get(role) === 'controlador';

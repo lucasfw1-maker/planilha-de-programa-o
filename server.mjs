@@ -26,7 +26,7 @@ import {localDay} from './changes.mjs';
 import {saveCustomer,customerKey,customerName,customerAddresses,customerWorks} from './customers.mjs';
 import {changeKind,recordChange,searchName} from './changes.mjs';
 import {query, one, run, transaction, initialize, withUnit} from './storage.mjs';
-import {DEFAULT_UNIT, unitById, canAccessAllUnits, concresuperProduction, concresuperMultiUnit} from './unit-scope.mjs';
+import {DEFAULT_UNIT, unitById, canAccessAllUnits, concresuperProduction, concresuperMultiUnit, CONCRESUPER_ROLE_IDS, isProgrammingViewer, operationalRole} from './unit-scope.mjs';
 import {accountTable, sessionTable, photoTable, disabledPassword, initializeUnitAccounts, syncUnitAccounts, unitSessionDetails, readUnitSession} from './unit-accounts.mjs';
 import {randomBytes, scryptSync, timingSafeEqual, createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -35,6 +35,9 @@ import {fileURLToPath} from 'node:url';
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const roles = ['programador', 'gerente', 'controlador', 'vendedor', 'manutencao', 'gerente_concresuper'];
 if (!concresuperProduction) roles.push('engenharia', 'gerente_engenharia', 'laboratorista', 'auxiliar_laboratorio');
+if (concresuperMultiUnit) roles.push(...CONCRESUPER_ROLE_IDS);
+const programmingReads=new Set(['/api/session','/api/meta','/api/agenda-version','/api/appointments','/api/report']);
+const sessionActions=new Set(['/api/login','/api/logout','/api/change-password']);
 const productionManager=u=>['gerente','programador','gerente_concresuper'].includes(u.role);
 const manager = u => ['programador', 'gerente', 'controlador', 'gerente_concresuper'].includes(u.role);
 const safeUser = u => ({
@@ -42,6 +45,7 @@ const safeUser = u => ({
   name: u.name,
   username: u.username,
   role: u.role,
+  ...(operationalRole(u.role)!==u.role && {permissionRole:isProgrammingViewer(u.role)?'consulta_programacao':operationalRole(u.role)}),
   status: u.status,
   canTestInformationNotifications:!concresuperProduction&&isPresentationTarget(u),
   mustChangePassword: Boolean(u.must_change),
@@ -311,6 +315,9 @@ async function api(req,res,url){
   if(!concresuperMultiUnit)return dispatchApi(req,res,url);
   const path=url.pathname;
   const user=await session(req);
+  if(user&&isProgrammingViewer(user.role)&&!(req.method==='GET'&&programmingReads.has(path)||req.method==='POST'&&sessionActions.has(path))){
+    fail('Este perfil tem acesso apenas à consulta da programação de entregas.',403);
+  }
   const scopedQuery=/^\/api\/(?:profile-photo\/\d+|appointments\/\d+\/seller-photo|presence)$/.test(path);
   const requested=req.headers['x-concretlog-unit']??(scopedQuery?url.searchParams.get('unit'):null);
   const details=accountSession(user,requested);
@@ -397,8 +404,8 @@ async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, re
       ...accountSession(u,b.unitId??requestedUnit)
     };
   }
-  const u = knownUser===undefined?await session(req):knownUser;
-  if (!u) fail('Entre para continuar.', 401);
+  const account = knownUser===undefined?await session(req):knownUser;
+  if (!account) fail('Entre para continuar.', 401);
   if (path === '/api/logout' && method === 'POST') {
     const token = (req.headers.cookie || '').match(/(?:^|;\s*)session=([^;]+)/)?.[1];
     if (token) await transaction(async()=>{await run(`DELETE FROM ${presenceTable} WHERE session_token=?`,digest(token));await run(`DELETE FROM ${sessionTable} WHERE token=?`,digest(token));});
@@ -410,24 +417,27 @@ async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, re
   if (path === '/api/change-password' && method === 'POST') {
     await throttle(req, 'change-password');
     const b = await body(req);
-    if (typeof b.currentPassword !== 'string' || b.currentPassword.length > 128 || !passwordValid(b.currentPassword, u.password)) fail('Senha atual incorreta.', 403);
+    if (typeof b.currentPassword !== 'string' || b.currentPassword.length > 128 || !passwordValid(b.currentPassword, account.password)) fail('Senha atual incorreta.', 403);
     if (typeof b.newPassword !== 'string' || b.newPassword.length < 8 || b.newPassword.length > 128) fail('A nova senha deve ter entre 8 e 128 caracteres.');
     if (b.newPassword === b.currentPassword) fail('Escolha uma senha diferente da atual.');
     const hash = passwordHash(b.newPassword);
     return await transaction(async () => {
-      const result=await run(`UPDATE ${accountTable} SET password=?,must_change=0 WHERE id=? AND status<>'excluido'`, hash, u.id);
+      const result=await run(`UPDATE ${accountTable} SET password=?,must_change=0 WHERE id=? AND status<>'excluido'`, hash, account.id);
       if(!result.changes)fail('Entre para continuar.',401);
-      await run(`DELETE FROM ${sessionTable} WHERE user_id=?`, u.id);
-      await accountAudit(u, 'trocar senha', 'usuario', u.id, {},activeUnit);
-      const user=await one(`SELECT * FROM ${accountTable} WHERE id=?`,u.id);
+      await run(`DELETE FROM ${sessionTable} WHERE user_id=?`, account.id);
+      await accountAudit(account, 'trocar senha', 'usuario', account.id, {},activeUnit);
+      const user=await one(`SELECT * FROM ${accountTable} WHERE id=?`,account.id);
       return {
         user: await login(res,user),
         ...accountSession(user,activeUnit)
       };
     });
   }
-  if (u.status !== 'aprovado') fail('Acesso não aprovado.', 403);
-  if (u.must_change) fail('Troque a senha temporária antes de acessar os módulos.', 403);
+  if (account.status !== 'aprovado') fail('Acesso não aprovado.', 403);
+  if (account.must_change) fail('Troque a senha temporária antes de acessar os módulos.', 403);
+  const programmingViewer=isProgrammingViewer(account.role);
+  const role=operationalRole(account.role);
+  const u=role===account.role?account:{...account,role};
   if(labStaffRole(u)&&!path.startsWith('/api/laboratory')&&!['/api/meta','/api/presence','/api/profile/photo','/api/notification-summary'].includes(path)&&!/^\/api\/profile-photo\/\d+$/.test(path))fail('Acesso restrito ao Laboratório, CPs e Umidade da areia.',403);
   if(u.role==='manutencao'&&!path.startsWith('/api/equipment-maintenance')&&!['/api/meta','/api/presence','/api/profile/photo','/api/notification-summary'].includes(path)&&!/^\/api\/profile-photo\/\d+$/.test(path))fail('Acesso exclusivo ao módulo Manutenção.',403);
   if(['engenharia','gerente_engenharia'].includes(u.role)&&!path.startsWith('/api/technical-tickets')&&!path.startsWith('/api/laboratory')&&!['/api/meta','/api/presence','/api/profile/photo','/api/notification-summary'].includes(path)&&!/^\/api\/profile-photo\/\d+$/.test(path))fail('Acesso restrito aos módulos de Engenharia e Laboratório.',403);
@@ -499,6 +509,10 @@ async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, re
     return {version:digest('agenda:'+latest.revision)};
   }
   if (path === '/api/meta' && method === 'GET') {
+    if(programmingViewer){
+      const pumps=await query('SELECT id,name,active,maintenance,branch FROM pumps ORDER BY name');
+      return {profiles:[],pumps,sellers:[],buffer:0,branch:unitLabel(activeUnit)};
+    }
     if(labStaffRole(u))return {profiles:await query('SELECT u.id,u.name,p.version FROM users u LEFT JOIN user_photos p ON p.user_id=u.id WHERE u.id=?',u.id),pumps:[],sellers:[],buffer:0,branch:'Cascavel – PR'};
     const [profiles,pumps,sellers,settings]=await Promise.all([
       query('SELECT u.id,u.name,p.version FROM users u LEFT JOIN user_photos p ON p.user_id=u.id WHERE (?=1 OR u.id=?)',manager(u)?1:0,u.id),
@@ -610,8 +624,8 @@ async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, re
   }
   if (path === '/api/appointments' && method === 'GET') {
     const from = date(url.searchParams.get('from')), to = date(url.searchParams.get('to'));
-    const rows = await query(`SELECT a.*,u.name seller_name,p.name pump_name,photo.version seller_photo_version FROM appointments a JOIN users u ON u.id=a.seller_id LEFT JOIN pumps p ON p.id=a.pump_id LEFT JOIN user_photos photo ON photo.user_id=a.seller_id WHERE date BETWEEN ? AND ? ORDER BY date,start`, from, to);
-    if(concresuperMultiUnit){
+    const rows = await query(`SELECT a.*,u.name seller_name,p.name pump_name,${programmingViewer?'NULL':'photo.version'} seller_photo_version FROM appointments a JOIN users u ON u.id=a.seller_id LEFT JOIN pumps p ON p.id=a.pump_id LEFT JOIN user_photos photo ON photo.user_id=a.seller_id WHERE date BETWEEN ? AND ? ORDER BY date,start`, from, to);
+    if(concresuperMultiUnit&&!programmingViewer){
       const versions=await scopedPhotoVersions([...new Set(rows.map(row=>row.seller_id))]);
       for(const row of rows)row.seller_photo_version=versions.get(row.seller_id)??null;
     }
