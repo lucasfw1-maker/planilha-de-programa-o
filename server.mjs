@@ -480,10 +480,15 @@ async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, re
       return {ok:true};
     });
   }
-  if(/^\/api\/profile-photo\/\d+$/.test(path)&&method==='GET'){
-    const id=Number(path.split('/').pop());
-    if(concresuperMultiUnit&&!await one('SELECT id FROM users WHERE id=?',id))fail('Foto não encontrada.',404);
-    if(!manager(u)&&id!==u.id&&!await accountScope(()=>userIsOnline(id,Date.now(),activeUnit)))fail('Foto não encontrada.',404);
+  const profilePhotoPath=path.match(/^\/api\/profile-photo\/(\d+)$/);
+  if(method==='GET'&&(profilePhotoPath||(concresuperMultiUnit&&userPhotoPath))){
+    const id=Number((profilePhotoPath||userPhotoPath)[1]);
+    if(userPhotoPath){
+      if(u.role!=='programador')fail('Sem permissão.',403);
+    }else{
+      if(concresuperMultiUnit&&!await one('SELECT id FROM users WHERE id=?',id))fail('Foto não encontrada.',404);
+      if(!manager(u)&&id!==u.id&&!await accountScope(()=>userIsOnline(id,Date.now(),activeUnit)))fail('Foto não encontrada.',404);
+    }
     const photo=await accountPhoto(id);if(!photo)fail('Foto não encontrada.',404);
     res.setHeader('Content-Type','image/jpeg');res.end(Buffer.from(photo.image.split(',')[1],'base64'));return;
   }
@@ -744,8 +749,9 @@ async function dispatchApi(req, res, url, knownUser, activeUnit=DEFAULT_UNIT, re
   if (path === '/api/users' && method === 'GET') {
     if (u.role !== 'programador') fail('Sem permissão.', 403);
     if(concresuperMultiUnit){
-      const records=await query("SELECT id,name,username,role,active,status,must_change,unit_id AS unitId FROM unit_accounts WHERE status<>'excluido' ORDER BY name");
-      return records.filter(account=>account.unitId===activeUnit||canAccessAllUnits(account.role));
+      return query(`SELECT a.id,a.name,a.username,a.role,a.active,a.status,a.must_change,a.unit_id AS unitId,p.version AS photoVersion
+        FROM unit_accounts a LEFT JOIN unit_photos p ON p.user_id=a.id
+        WHERE a.status<>'excluido' ORDER BY a.name,a.id`);
     }
     return await query("SELECT id,name,username,role,active,status,must_change FROM users WHERE status<>'excluido' ORDER BY name");
   }

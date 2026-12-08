@@ -94,6 +94,19 @@ test('seis unidades mantêm dados e cadastros separados e preservam o acesso do 
     }
     const seller=await addAccount('vendedor','toledo');
     assert.deepEqual((await ok('/session',{cookie:seller.cookie})).data.units.map(({id})=>id),['toledo']);
+    await ok('/users/'+seller.id+'/photo',{method:'PATCH',body:{image:photo},cookie:admin,unit:'toledo'});
+    await ok('/signup',{method:'POST',body:{name:'Acesso pendente',username:'vendedor.pendente',password,unitId:'palotina'}});
+    const team=(await ok('/users',{cookie:admin,unit:'cascavel'})).data;
+    assert.deepEqual(team,(await ok('/users',{cookie:admin,unit:'toledo'})).data);
+    const toledoSeller=team.find(row=>row.id===seller.id);
+    assert.equal(toledoSeller.unitId,'toledo');
+    assert.match(toledoSeller.photoVersion,/^[a-f0-9]{24}$/);
+    assert(team.some(row=>row.unitId==='palotina'&&row.status==='pendente'&&row.photoVersion===null));
+    const teamPhoto='/users/'+seller.id+'/photo';
+    assert.deepEqual((await ok(teamPhoto,{cookie:admin,unit:'cascavel'})).data,Buffer.from('/9j/2Q==','base64'));
+    assert.equal((await server.request('/users',{cookie:seller.cookie,unit:'toledo'})).status,403);
+    assert.equal((await server.request(teamPhoto,{cookie:seller.cookie,unit:'toledo'})).status,403);
+    assert.equal((await server.request('/profile-photo/'+seller.id+'?unit=cascavel',{cookie:admin})).status,404);
     assert.equal((await server.request('/meta',{cookie:seller.cookie,unit:'cascavel'})).status,403);
     assert.equal((await server.request('/appointments/1/seller-photo?unit=cascavel',{cookie:seller.cookie})).status,403);
     assert.equal((await server.request('/login',{method:'POST',body:{username:'vendedor.teste',password:personalPassword,unitId:'cascavel'}})).status,403);
@@ -105,6 +118,8 @@ test('seis unidades mantêm dados e cadastros separados e preservam o acesso do 
 
     for(const role of ['gerente','gerente_concresuper','controlador','manutencao']){
       const account=await addAccount(role,'cascavel');
+      assert.equal((await server.request('/users',{cookie:account.cookie,unit:'cascavel'})).status,403);
+      assert.equal((await server.request(teamPhoto,{cookie:account.cookie,unit:'cascavel'})).status,403);
       const selected=(await ok('/session',{cookie:account.cookie,unit:'matelandia'})).data;
       assert.deepEqual(selected.units.map(({id})=>id),cities);
       assert.equal(selected.unitId,'matelandia');

@@ -462,16 +462,21 @@ function nextPage() {
 function canManageTeamUser(user) {
   return user && state.user?.role==='programador' && user.id!==state.user.id && user.role!=='programador';
 }
+const teamUserUnit=user=>user.unitId||user.unit_id;
+function teamUserAvatar(user) {
+  const options=Object.hasOwn(user,'photoVersion') ? {photoVersion:user.photoVersion,central:true} : undefined;
+  return profileAvatar(user.id,user.name,options);
+}
 function teamUserRow(user) {
   const manageable=canManageTeamUser(user);
   const removable=state.concresuperProduction&&manageable;
   const name=esc(user.name);
-  const unitId=user.unitId||user.unit_id;
+  const unitId=teamUserUnit(user);
   const unitLabel=state.unitOptions?.find(unit=>unit.id===unitId)?.label;
-  const hasPhoto=state.meta.profiles?.some(profile=>profile.id===user.id&&profile.version);
+  const hasPhoto=Object.hasOwn(user,'photoVersion') ? user.photoVersion : state.meta.profiles?.some(profile=>profile.id===user.id&&profile.version);
   return `<div class="list-row${removable?' team-user-removable':''}">
     <div class="team-member">
-      <button class="team-photo-button" data-user-photo="${user.id}" aria-label="Alterar foto de ${name}" title="Alterar foto de ${name}">${profileAvatar(user.id,user.name)}</button>
+      <button class="team-photo-button" data-user-photo="${user.id}" aria-label="Alterar foto de ${name}" title="Alterar foto de ${name}">${teamUserAvatar(user)}</button>
       <div><strong>${name}</strong><small>${esc(user.username)}</small>${unitLabel?`<small>${esc(unitLabel)}</small>`:''}<small class="team-photo-status">${hasPhoto?'Com foto':'Sem foto'}</small></div>
     </div>
     <div>
@@ -507,7 +512,10 @@ function bindPage() {
   bindContracts();bindEquipmentMaintenance();bindTickets();bindLaboratory();bindLaboratoryTrials();bindShiftRoster();
   if($('#loading-report-date'))$('#loading-report-date').onclick=loadingDateForm;
   if($('#loading-report-tomorrow'))$('#loading-report-tomorrow').onclick=async()=>{state.loadingDate='';await refresh();};
-  $$('[data-user-photo]').forEach(button=>button.onclick=()=>openProfilePhoto(state.users.find(user=>user.id===Number(button.dataset.userPhoto))));
+  $$('[data-user-photo]').forEach(button=>button.onclick=()=>{
+    const user=state.users.find(account=>account.id===Number(button.dataset.userPhoto));
+    if(user)openProfilePhoto(user,true);
+  });
   if($('#test-information-notification'))$('#test-information-notification').onclick=testInformationNotification;
   if($('#new-booking'))$('#new-booking').onclick=()=>bookingForm();
   if($('#availability'))$('#availability').onclick=availabilityForm;
@@ -595,14 +603,17 @@ function userForm() {
     await api('/users',{method:'POST',body:JSON.stringify(data)});form.reset();modal.close();toast('Usuário cadastrado. A troca da senha será obrigatória no primeiro acesso.');await refresh();
   });
 }
+function updateTeamUser(user,data) {
+  return api('/users/'+user.id,{method:'PATCH',...unitRequestOptions(teamUserUnit(user)),body:JSON.stringify(data)});
+}
 function editUserName(id){
  const user=state.users.find(u=>u.id===id);if(!user)return;
- dialog('Editar nome do usuário','Login: '+user.username,`<form><label>Nome completo *<input name="name" required maxlength="200" autocomplete="off" value="${esc(user.name)}"></label>${footer('Salvar nome')}</form>`,async data=>{const result=await api('/users/'+id,{method:'PATCH',body:JSON.stringify({action:'rename',name:data.name,expected_name:user.name})});if(id===state.user.id)state.user.name=result.name;modal.close();await refresh();toast('Nome atualizado.');});
+ dialog('Editar nome do usuário','Login: '+user.username,`<form><label>Nome completo *<input name="name" required maxlength="200" autocomplete="off" value="${esc(user.name)}"></label>${footer('Salvar nome')}</form>`,async data=>{const result=await updateTeamUser(user,{action:'rename',name:data.name,expected_name:user.name});if(id===state.user.id)state.user.name=result.name;modal.close();await refresh();toast('Nome atualizado.');});
 }
 function userAccess(id) {
   const user=state.users.find(u=>u.id===id);
   const roles=assignableRoles();
-  dialog('Acesso de '+user.name,'Aprovar, bloquear ou ajustar o perfil',`<form><div class="form-grid"><label>Perfil<select name="role" required>${roles.some(([role])=>role===user.role)?'':'<option value="" disabled selected>Selecione um perfil</option>'}${roles.map(([r,n])=>`<option value="${r}" ${r===user.role?'selected':''}>${n}</option>`).join('')}</select></label>${unitField(state.unitOptions,user.unitId||user.unit_id||null)}<label>Situação<select name="status"><option value="aprovado">Aprovado</option><option value="bloqueado" ${user.status==='bloqueado'?'selected':''}>Bloqueado</option></select></label></div>${footer('Salvar acesso')}</form>`,async data=>{await api('/users/'+id,{method:'PATCH',body:JSON.stringify(data)});modal.close();toast('Acesso atualizado.');await refresh();});
+  dialog('Acesso de '+user.name,'Aprovar, bloquear ou ajustar o perfil',`<form><div class="form-grid"><label>Perfil<select name="role" required>${roles.some(([role])=>role===user.role)?'':'<option value="" disabled selected>Selecione um perfil</option>'}${roles.map(([r,n])=>`<option value="${r}" ${r===user.role?'selected':''}>${n}</option>`).join('')}</select></label>${unitField(state.unitOptions,teamUserUnit(user)||null)}<label>Situação<select name="status"><option value="aprovado">Aprovado</option><option value="bloqueado" ${user.status==='bloqueado'?'selected':''}>Bloqueado</option></select></label></div>${footer('Salvar acesso')}</form>`,async data=>{await updateTeamUser(user,data);modal.close();toast('Acesso atualizado.');await refresh();});
 }
 function removeTeamUser(id) {
   const user=state.users.find(account=>account.id===id);
@@ -610,7 +621,7 @@ function removeTeamUser(id) {
   dialog('Excluir usuário',user.name+' · '+user.username,
     `<form id="remove-team-user-form"><p>A exclusão encerra o acesso dessa conta ao sistema.</p>${footer('Confirmar exclusão')}</form>`,
     async ()=>{
-      await api('/users/'+id,{method:'DELETE'});
+      await api('/users/'+id,{method:'DELETE',...unitRequestOptions(teamUserUnit(user))});
       state.users=state.users.filter(account=>account.id!==id);
       modal.close();
       if(state.page==='settings')render();
@@ -621,7 +632,7 @@ function removeTeamUser(id) {
 }
 function resetUserPassword(id) {
   const user=state.users.find(u=>u.id===id);
-  dialog('Redefinir senha','Usuário: '+user.name,`<form><div class="form-grid"><label class="span-2">Nova senha temporária<input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label><label class="span-2">Confirme a senha temporária<input name="confirmation" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label><label class="span-2">Sua senha de Programador<input name="currentPassword" type="password" required maxlength="128" autocomplete="current-password"></label></div><div class="hint">${icon('info')} As sessões desse usuário serão encerradas. Ele deverá criar uma senha pessoal no próximo acesso.</div>${footer('Redefinir senha')}</form>`,async(data,form)=>{if(data.password!==data.confirmation)throw Error('As senhas não conferem.');await api('/users/'+id,{method:'PATCH',body:JSON.stringify({...data,action:'reset-password'})});form.reset();modal.close();toast('Senha redefinida.');await refresh();});
+  dialog('Redefinir senha','Usuário: '+user.name,`<form><div class="form-grid"><label class="span-2">Nova senha temporária<input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label><label class="span-2">Confirme a senha temporária<input name="confirmation" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label><label class="span-2">Sua senha de Programador<input name="currentPassword" type="password" required maxlength="128" autocomplete="current-password"></label></div><div class="hint">${icon('info')} As sessões desse usuário serão encerradas. Ele deverá criar uma senha pessoal no próximo acesso.</div>${footer('Redefinir senha')}</form>`,async(data,form)=>{if(data.password!==data.confirmation)throw Error('As senhas não conferem.');await updateTeamUser(user,{...data,action:'reset-password'});form.reset();modal.close();toast('Senha redefinida.');await refresh();});
 }
 function pumpForm() {
   dialog('Cadastrar bomba','Cadastre apenas os recursos reais da filial',`<form><div class="form-grid"><label class="span-2">Código da bomba<input name="name" required maxlength="50" placeholder="Ex.: BL216"></label><label>Placa<input name="plate" maxlength="8" placeholder="ABC1D23"></label>${unitField(state.units)}<input type="hidden" name="branch" value="pacaembu"><label class="span-2">Descrição<input name="description" maxlength="200" placeholder="Tipo, alcance ou identificação"></label></div>${footer('Cadastrar bomba')}</form>`,async data=>{await writeInUnit('/pumps',data);modal.close();toast(unitSaveMessage('Bomba cadastrada',data.unitId));await refresh();});
@@ -1185,19 +1196,24 @@ async function openCommercialInformation(id){
   }catch(error){toast(error.message,true);}
 }
 
-function profileAvatar(id,name,{unitId,photoVersion}={}){
- const profile=(!unitId||unitId===state.unitId)?state.meta?.profiles?.find(p=>p.id===Number(id)):null;
+function profileAvatar(id,name,{unitId,photoVersion,central=false}={}){
+ const profile=!central&&(!unitId||unitId===state.unitId)?state.meta?.profiles?.find(p=>p.id===Number(id)):null;
  const version=photoVersion??profile?.version;
- const scope=unitId?'&unit='+encodeURIComponent(unitId):unitQuery();
- return id&&version?`<img class="profile-avatar" src="/api/profile-photo/${Number(id)}?v=${esc(version)}${scope}" alt="Foto de ${esc(name||profile?.name)}">`:`<span class="avatar profile-avatar" aria-hidden="true">${esc((name||'?').split(/\s+/).filter(Boolean).map(x=>x[0]).slice(0,2).join(''))}</span>`;
+ const path=central?'/api/users/'+Number(id)+'/photo':'/api/profile-photo/'+Number(id);
+ const scope=central?'':unitId?'&unit='+encodeURIComponent(unitId):unitQuery();
+ return id&&version?`<img class="profile-avatar" src="${path}?v=${esc(version)}${scope}" alt="Foto de ${esc(name||profile?.name)}">`:`<span class="avatar profile-avatar" aria-hidden="true">${esc((name||'?').split(/\s+/).filter(Boolean).map(x=>x[0]).slice(0,2).join(''))}</span>`;
 }
 function bookingSellerIdentity(a){return a.seller_photo_version?`<span class="seller-identity"><img class="profile-avatar" src="/api/appointments/${a.id}/seller-photo?v=${esc(a.seller_photo_version)}${unitQuery()}" alt="Foto de ${esc(a.seller_name)}"><span>${esc(a.seller_name||'—')}</span></span>`:sellerIdentity(a.seller_id,a.seller_name);}
 function sellerIdentity(id,name,options){id ||= state.meta?.profiles?.find(p=>p.name===name)?.id;return `<span class="seller-identity">${profileAvatar(id,name,options)}<span>${esc(name||'—')}</span></span>`;}
-function openProfilePhoto(user=state.user){
- const endpoint=user.id===state.user.id?'/profile/photo':'/users/'+user.id+'/photo';
- dialog('Foto de perfil',user.id===state.user.id?'Sua foto aparecerá ao lado do seu nome nos relatórios.':'Alterar a foto de '+user.name,`<form><div class="profile-photo-preview" id="photo-preview">${profileAvatar(user.id,user.name)}</div><label>Escolher foto<input id="profile-photo-file" type="file" accept="image/jpeg,image/png,image/webp"></label><p class="hint">A foto será ajustada automaticamente. Utilize uma imagem de até 10 MB.</p><div class="form-error" role="alert"></div><div class="form-footer"><button type="button" id="remove-photo">Remover foto</button><button type="submit" class="primary">Salvar foto</button></div></form>`,async()=>{
+function openProfilePhoto(user=state.user,fromTeam=false){
+ const own=user.id===state.user.id;
+ const endpoint=own?'/profile/photo':'/users/'+user.id+'/photo';
+ const avatar=fromTeam?teamUserAvatar(user):profileAvatar(user.id,user.name);
+ const requestOptions=fromTeam?unitRequestOptions(teamUserUnit(user)):undefined;
+ const updatePhoto=image=>api(endpoint,{method:'PATCH',...requestOptions,body:JSON.stringify({image})});
+ dialog('Foto de perfil',own?'Sua foto aparecerá ao lado do seu nome nos relatórios.':'Alterar a foto de '+user.name,`<form><div class="profile-photo-preview" id="photo-preview">${avatar}</div><label>Escolher foto<input id="profile-photo-file" type="file" accept="image/jpeg,image/png,image/webp"></label><p class="hint">A foto será ajustada automaticamente. Utilize uma imagem de até 10 MB.</p><div class="form-error" role="alert"></div><div class="form-footer"><button type="button" id="remove-photo">Remover foto</button><button type="submit" class="primary">Salvar foto</button></div></form>`,async()=>{
    if(!pendingPhoto)throw Error('Escolha uma foto antes de salvar.');
-   await api(endpoint,{method:'PATCH',body:JSON.stringify({image:pendingPhoto})});modal.close();await refresh();toast('Foto atualizada.');
+   await updatePhoto(pendingPhoto);modal.close();await refresh();toast('Foto atualizada.');
  });
  let pendingPhoto='';
  $('#profile-photo-file').onchange=async e=>{
@@ -1209,7 +1225,7 @@ function openProfilePhoto(user=state.user){
    pendingPhoto=canvas.toDataURL('image/jpeg',0.85);$('#photo-preview').innerHTML=`<img class="profile-avatar" src="${pendingPhoto}" alt="Prévia da foto">`;$('.form-error',modal).textContent='';
   }catch(error){pendingPhoto='';$('.form-error',modal).textContent=error.message;}
  };
- $('#remove-photo').onclick=async()=>{try{await api(endpoint,{method:'PATCH',body:JSON.stringify({image:null})});modal.close();await refresh();toast('Foto removida.');}catch(error){toast(error.message,true);}};
+ $('#remove-photo').onclick=async()=>{try{await updatePhoto(null);modal.close();await refresh();toast('Foto removida.');}catch(error){toast(error.message,true);}};
 }
 
 function sellerChartPhoto(s,x,y,size=36,shadow=false){
