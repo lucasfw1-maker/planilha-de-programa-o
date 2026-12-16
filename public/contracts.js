@@ -7,14 +7,94 @@ function contractFollowup(c={}){return `<label class="span-2">Observação da co
 function contractWhatsapp(c){const phone=(c.contact_phone||'').replace(/\D/g,'');return phone?`<a class="contract-whatsapp" href="https://wa.me/55${phone}" target="_blank" rel="noopener noreferrer">Abrir conversa no WhatsApp ↗</a>`:'<p class="muted">Cadastre um telefone com DDD para abrir o WhatsApp.</p>';}
 async function contractForm(current,seed={}){
  const c=current||seed;
- dialog(current?'Editar contrato':'Adicionar contrato ativo','Um contrato por obra. Você pode cadastrar outras obras do mesmo cliente.',`<form id="contract-form">${current?`<button type="button" id="contract-customer-report">${icon('chart')} Relatório do cliente</button>`:''}<div class="form-grid"><label class="span-2">Cliente já cadastrado<select name="customer_id" id="contract-customer"><option value="">Novo cliente — preencher abaixo</option>${c.customer_id?`<option value="${c.customer_id}" selected>${esc(c.customer)}</option>`:''}</select></label><label class="span-2">Buscar cliente cadastrado<input id="contract-search" placeholder="Digite parte do nome"></label><label class="span-2">Nome do cliente *<input name="customer" required maxlength="200" value="${esc(c.customer||'')}"></label><label>Vendedor responsável *<select name="seller_id" aria-label="Vendedor responsável *" required><option value="">Selecione</option>${state.meta.sellers.map(s=>`<option value="${s.id}" ${s.id===c.seller_id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label><label>Nome da obra *<input name="work_name" maxlength="200" required value="${esc(c.work_name||'')}"></label><label class="span-2">Endereços cadastrados<select id="contract-address"><option value="">Novo endereço — digitar abaixo</option></select></label><label class="span-2">Endereço da obra *<input name="address" maxlength="500" required value="${esc(c.address||'')}"></label>${contactInputs(c)}<label>Última peça concretada<input name="last_piece" maxlength="200" value="${esc(c.last_piece||'')}"></label><label>Data da última concretagem<input type="date" name="last_date" max="${today()}" value="${c.last_date||''}"></label><label>Último volume entregue (m³)<input type="number" title="Use múltiplos de 0,5 m³" min="0" step="0.5" name="last_volume" value="${c.last_volume??''}"></label><label>Próximo contato *<input type="date" name="next_contact" required value="${c.next_contact||today()}"></label></div><div class="hint">Ao escolher um cliente e um endereço, a última concretagem concluída e o contato são recuperados. Revise os dados antes de salvar.</div>${footer('Salvar contrato')}</form>`,async data=>{await api(current?'/contracts/'+c.id:'/contracts',{method:current?'PATCH':'POST',body:JSON.stringify({...data,expected_version:c.version})});modal.close();toast('Contrato salvo.');await refresh();});
+ dialog(current?'Editar contrato':'Adicionar contrato ativo','Um contrato por obra. Você pode cadastrar outras obras do mesmo cliente.',`<form id="contract-form">${current?`<button type="button" id="contract-customer-report">${icon('chart')} Relatório do cliente</button>`:''}<div class="form-grid"><label class="span-2">Buscar cliente cadastrado<input id="contract-search" placeholder="Digite parte do nome"></label><label class="span-2">Cliente já cadastrado<select name="customer_id" id="contract-customer"><option value="">Novo cliente — preencher abaixo</option>${c.customer_id?`<option value="${c.customer_id}" selected>${esc(c.customer)}</option>`:''}</select><small id="contract-customer-status" class="muted" role="status" hidden></small></label><label class="span-2">Nome do cliente *<input name="customer" required maxlength="200" value="${esc(c.customer||'')}"></label><label>Vendedor responsável *<select name="seller_id" aria-label="Vendedor responsável *" required><option value="">Selecione</option>${state.meta.sellers.map(s=>`<option value="${s.id}" ${s.id===c.seller_id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label><label>Nome da obra *<input name="work_name" maxlength="200" required value="${esc(c.work_name||'')}"></label><label class="span-2">Obras cadastradas<select id="contract-address" disabled><option value="">Nova obra — digitar abaixo</option></select></label><label class="span-2">Endereço da obra *<input name="address" maxlength="500" required value="${esc(c.address||'')}"></label>${contactInputs(c)}<label>Última peça concretada<input name="last_piece" maxlength="200" value="${esc(c.last_piece||'')}"></label><label>Data da última concretagem<input type="date" name="last_date" max="${today()}" value="${c.last_date||''}"></label><label>Último volume entregue (m³)<input type="number" title="Use múltiplos de 0,5 m³" min="0" step="0.5" name="last_volume" value="${c.last_volume??''}"></label><label>Próximo contato *<input type="date" name="next_contact" required value="${c.next_contact||today()}"></label></div><div class="hint">Ao escolher um cliente e uma obra, os dados e a última concretagem concluída são recuperados. Revise os dados antes de salvar.</div>${footer('Salvar contrato')}</form>`,async data=>{await api(current?'/contracts/'+c.id:'/contracts',{method:current?'PATCH':'POST',body:JSON.stringify({...data,expected_version:c.version})});modal.close();toast('Contrato salvo.');await refresh();});
  if(current)$('#contract-customer-report',modal).onclick=()=>openContractCustomerReport(c.id);
- const form=$('#contract-form',modal),choice=$('#contract-customer',form);let generation=0,timer,info=null;
- const set=(name,value)=>{$('[name='+name+']',form).value=value??'';};
- const last=()=>{const a=info?.completed.find(a=>a.work===$('[name=address]',form).value);set('last_piece',a?.piece||'');set('last_date',a?.date||'');set('last_volume',a?.delivered_volume??'');};
- $('#contract-search',form).oninput=e=>{clearTimeout(timer);const q=e.target.value;timer=setTimeout(async()=>{try{const rows=await api('/customers?q='+encodeURIComponent(q));if(!form.isConnected)return;const value=choice.value,selectedOption=choice.selectedOptions[0]?.cloneNode(true);choice.innerHTML='<option value="">Novo cliente — preencher abaixo</option>'+rows.map(x=>`<option value="${x.id}">${esc(x.name)} · ${esc(x.seller_name)}</option>`).join('');if(value&&!rows.some(row=>String(row.id)===value)&&selectedOption)choice.append(selectedOption);choice.value=value;}catch(e){toast(e.message,true);}},250);};
- choice.onchange=async()=>{const token=++generation;if(!choice.value){info=null;$('[name=customer]',form).disabled=false;$('[name=seller_id]',form).disabled=false;return;}try{const result=await api('/contracts/customer-info?id='+choice.value);if(token!==generation||!form.isConnected)return;info=result;$('[name=customer]',form).disabled=true;$('[name=seller_id]',form).disabled=true;set('customer',result.customer.name);set('seller_id',result.customer.seller_id);set('contact_name',result.customer.contact_name);set('contact_phone',result.customer.contact_phone);set('address',result.customer.work);$('#contract-address',form).innerHTML='<option value="">Novo endereço — digitar abaixo</option>'+result.addresses.map(a=>`<option value="${esc(a)}">${esc(a)}</option>`).join('');$('#contract-address',form).value=result.customer.work;last();}catch(e){toast(e.message,true);}};
- $('#contract-address',form).onchange=e=>{set('address',e.target.value);last();};$('[name=address]',form).onchange=last;
+ bindContractCustomerLookup($('#contract-form',modal));
+}
+function bindContractCustomerLookup(form){
+ const choice=$('#contract-customer',form),search=$('#contract-search',form);
+ const workChoice=$('#contract-address',form),status=$('#contract-customer-status',form);
+ const fields=form.elements,submit=$('[type=submit]',form);
+ const customerPlaceholder='<option value="">Novo cliente — preencher abaixo</option>';
+ const workPlaceholder='<option value="">Nova obra — digitar abaixo</option>';
+ const key=value=>String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase('pt-BR').replace(/\s+/g,' ').trim();
+ let searchVersion=0,customerVersion=0,timer,info;
+ const isOpen=()=>form.isConnected&&modal.open;
+ const setStatus=message=>{status.textContent=message;status.hidden=!message;};
+ const set=(name,value)=>{fields[name].value=value??'';};
+ function updateLastDelivery(){
+  if(!info)return;
+  const address=key(fields.address.value),name=key(fields.work_name.value);
+  const namesAtAddress=info.works.filter(work=>key(work.address)===address&&work.work_name).map(work=>key(work.work_name));
+  const last=info.completed.find(appointment=>{
+   const bookedName=key(appointment.work_name);
+   return key(appointment.work)===address&&(!name||bookedName===name||(!bookedName&&namesAtAddress.every(known=>known===name)));
+  });
+  set('last_piece',last?.piece);set('last_date',last?.date);set('last_volume',last?.delivered_volume);
+ }
+ async function loadCustomers(query,version){
+  if(!isOpen())return;
+  try{
+   const rows=await api('/customers?q='+encodeURIComponent(query));
+   if(!isOpen()||version!==searchVersion)return;
+   const value=choice.value,selected=choice.selectedOptions[0]?.cloneNode(true);
+   choice.innerHTML=customerPlaceholder+rows.map(row=>`<option value="${row.id}">${esc(row.name)} · ${esc(row.seller_name)}</option>`).join('');
+   if(value&&!rows.some(row=>String(row.id)===value)&&selected)choice.append(selected);
+   choice.value=value;
+   setStatus(rows.length?'':'Nenhum cliente encontrado.');
+  }catch(error){
+   if(isOpen()&&version===searchVersion)setStatus(error.message);
+  }
+ }
+ function searchCustomers(delay=0){
+  clearTimeout(timer);
+  const version=++searchVersion,query=search.value;
+  setStatus('Buscando clientes…');
+  if(delay)timer=setTimeout(()=>loadCustomers(query,version),delay);
+  else loadCustomers(query,version);
+ }
+ async function loadCustomer(prefill){
+  const version=++customerVersion,id=choice.value;
+  info=null;
+  workChoice.disabled=true;
+  workChoice.innerHTML=id?'<option value="">Buscando obras…</option>':workPlaceholder;
+  fields.customer.disabled=fields.seller_id.disabled=Boolean(id);
+  if(prefill)submit.disabled=Boolean(id);
+  if(!id)return;
+  try{
+   const result=await api('/contracts/customer-info?'+new URLSearchParams({id}));
+   if(!isOpen()||version!==customerVersion)return;
+   info=result;
+   if(prefill){
+    const customer=result.customer;
+    set('customer',customer.name);set('seller_id',customer.seller_id);
+    set('contact_name',customer.contact_name);set('contact_phone',customer.contact_phone);
+    set('address',customer.work);set('work_name',customer.work_name);
+   }
+   workChoice.innerHTML=workPlaceholder+result.works.map((work,index)=>`<option value="${index+1}">${esc(work.work_name?work.work_name+' · '+work.address:work.address)}</option>`).join('');
+   workChoice.disabled=false;
+   const sameAddress=result.works.filter(work=>key(work.address)===key(fields.address.value));
+   const selected=sameAddress.find(work=>key(work.work_name)===key(fields.work_name.value))||(!fields.work_name.value&&sameAddress.length===1?sameAddress[0]:null);
+   if(selected){workChoice.selectedIndex=result.works.indexOf(selected)+1;if(prefill)set('work_name',selected.work_name);}
+   if(prefill)updateLastDelivery();
+  }catch(error){
+   if(!isOpen()||version!==customerVersion)return;
+   workChoice.innerHTML=workPlaceholder;
+   if(prefill){choice.value='';fields.customer.disabled=fields.seller_id.disabled=false;}
+   toast(error.message,true);
+  }finally{
+   if(prefill&&isOpen()&&version===customerVersion)submit.disabled=false;
+  }
+ }
+ search.oninput=()=>searchCustomers(250);
+ choice.onchange=()=>loadCustomer(true);
+ workChoice.onchange=()=>{
+  const work=info?.works[workChoice.selectedIndex-1];
+  set('address',work?.address);set('work_name',work?.work_name);updateLastDelivery();
+ };
+ fields.address.onchange=fields.work_name.onchange=()=>{workChoice.value='';updateLastDelivery();};
+ searchCustomers();
+ if(choice.value)loadCustomer(false);
 }
 async function contractHistory(id){try{const c=await api('/contracts/'+id);dialog(c.customer,c.work_name+' · '+c.address,`${c.status==='encerrado'?`<div class="notice">Contrato encerrado: ${esc(c.close_reason)}</div>`:''}<h3>Conversas</h3>${c.contacts.map(call=>`<div class="notes-box"><strong>${fmt(call.contact_date)} · ${esc(call.actor_name)}</strong><p>${esc(call.notes)}</p><small>Próximo contato: ${fmt(call.next_contact)}</small></div>`).join('')||'<p class="muted">Nenhuma conversa registrada.</p>'}<h3>Agendamentos do contrato</h3>${c.bookings.map(a=>`<div class="notes-box"><strong>${fmt(a.date)} · ${a.start} · ${esc(a.pump_name||'Convencional')}</strong><p>${esc(displayPiece(a.piece))} · ${num(a.planned_volume)} m³ · ${esc(displayResistance(a.resistance))}</p><small>${esc(statusNames[a.status]||a.status)}</small></div>`).join('')||'<p class="muted">Nenhum agendamento registrado.</p>'}`);}catch(e){toast(e.message,true);}}
 function bindContracts(){

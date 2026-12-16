@@ -16,6 +16,19 @@ test('Clientes inicia consultas independentes juntas e não carrega agenda nem h
 test('agenda carrega dados do período em paralelo, sem cadastro completo da frota ou histórico de chamados',async()=>{
  const {calls,load}=setup('agenda'),promise=load();const version=calls.find(c=>c.path==='/agenda-version');assert(version);assert(!calls.some(c=>c.path.startsWith('/appointments?')));version.resolve({version:'first'});await Promise.resolve();assert.equal(calls.length,10);assert(calls.some(c=>c.path==='/appointments?from=2026-10-01&to=2026-10-31'));assert(calls.some(c=>c.path.startsWith('/equipment-maintenance/calendar?')));assert(!calls.some(c=>c.path==='/equipment-maintenance/equipment'||c.path==='/equipment-maintenance/requests'||c.path.startsWith('/technical-tickets?')));resolveCalls(calls);assert.equal(await promise,true);
 });
+test('troca de módulo reaproveita metadados recentes sem esperar notificações ou uma nova versão da agenda',async()=>{
+ const {state,calls,load}=setup(),first=load();
+ resolveCalls(calls);assert.equal(await first,true);calls.length=0;
+ state.page='agenda';
+ const observed={version:'observada antes das consultas'};
+ state.agendaVersion=observed;
+ const navigation=load({navigation:true});
+ assert(calls.some(call=>call.path.startsWith('/appointments?')));
+ assert(calls.some(call=>call.path.startsWith('/fleet?')));
+ assert(!calls.some(call=>['/meta','/agenda-version','/notification-summary'].includes(call.path)));
+ resolveCalls(calls);assert.equal(await navigation,true);
+ assert.equal(state.agendaVersion,observed);
+});
 test('resposta atrasada de outro menu não substitui a tela nem seus dados',async()=>{
  const {state,calls,load}=setup(),first=load(),firstCalls=[...calls];state.page='requests';const second=load(),secondCalls=calls.slice(firstCalls.length);resolveCalls(secondCalls);assert.equal(await second,true);resolveCalls(firstCalls);assert.equal(await first,false);assert.equal(state.page,'requests');assert.equal(state.customers,undefined);
 });

@@ -1,6 +1,6 @@
 import {volumeValue} from './volume.mjs';
 import {one,query,run,transaction} from './storage.mjs';
-import {customerName,customerKey,customerAddresses,saveCustomer} from './customers.mjs';
+import {customerName,customerKey,customerWorks,saveCustomer} from './customers.mjs';
 import {contactFields} from './contacts.mjs';
 const fail=(message,status=400)=>{throw Object.assign(new Error(message),{status});};
 export const contractToday=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
@@ -16,11 +16,15 @@ export async function readContract(id){
 export async function withContractWorkNames(rows){
  if(!rows.length)return rows;
  rows=rows.map(row=>({...row,work_name:row.work_name||row.before?.work_name||(()=>{try{return JSON.parse(row.before_json||'{}').work_name||'';}catch{return '';}})()}));
+ const missing=rows.filter(row=>!row.work_name);
+ if(!missing.length)return rows;
  const contracts=(await query(contractSelect+" WHERE k.status='ativo'")).map(contractView);
  if(!contracts.length)return rows;
  const byId=new Map(contracts.map(c=>[c.id,c])),key=r=>JSON.stringify([r.seller_id,customerKey(r.customer),customerKey(r.work)]),byWork=new Map();
  for(const c of contracts){const k=key({...c,work:c.address}),names=byWork.get(k)||new Set();names.add(c.work_name);byWork.set(k,names);}
- const linked=new Map((await query('SELECT contract_id,appointment_id FROM contract_bookings')).filter(b=>byId.has(b.contract_id)).map(b=>[b.appointment_id,byId.get(b.contract_id)]));
+ const ids=[...new Set(missing.map(row=>row.appointment_id??row.id).filter(Number.isSafeInteger))];
+ const bookings=ids.length?await query('SELECT contract_id,appointment_id FROM contract_bookings WHERE appointment_id IN (SELECT value FROM json_each(?))',JSON.stringify(ids)):[];
+ const linked=new Map(bookings.filter(b=>byId.has(b.contract_id)).map(b=>[b.appointment_id,byId.get(b.contract_id)]));
  return rows.map(row=>{const contract=linked.get(row.appointment_id??row.id),names=byWork.get(key(row));return {...row,work_name:row.work_name||(contract&&contract.seller_id===row.seller_id?contract.work_name:names?.size===1?[...names][0]:'')};});
 }
 async function editable(id,input){const row=await readContract(id);if(row.status!=='ativo')fail('Este contrato está encerrado.',409);if(Number(input.expected_version)!==row.version||input.expected_version===undefined)fail('O contrato foi atualizado. Abra novamente para conferir os dados.',409);return row;}
@@ -59,8 +63,11 @@ export async function contractsApi({path,method,url,u,body,createAppointment}){
  if(!['programador','gerente','controlador','gerente_concresuper'].includes(u.role))fail('Sem permissão para contratos ativos.',403);
  if(path==='/api/contracts/customer-info'&&method==='GET'){
   const customer=await one('SELECT * FROM customers WHERE id=?',Number(url.searchParams.get('id')));if(!customer)fail('Cliente não encontrado.',404);
-  const works=(await query('SELECT * FROM appointments WHERE seller_id=? ORDER BY date DESC,start DESC,id DESC',customer.seller_id)).filter(a=>customerKey(a.customer)===customer.name_key);
-  return {customer,addresses:await customerAddresses(customer.id,u),completed:works.filter(a=>a.status==='concluido'&&a.date<=contractToday()&&a.delivered_volume>0)};
+  const [appointments,works]=await Promise.all([
+   query("SELECT * FROM appointments WHERE seller_id=? AND status='concluido' AND date<=? AND delivered_volume>0 ORDER BY date DESC,start DESC,id DESC",customer.seller_id,contractToday()),
+   customerWorks(customer.id,u)
+  ]);
+  return {customer,works,addresses:[...new Set(works.map(work=>work.address))],completed:appointments.filter(a=>customerKey(a.customer)===customer.name_key)};
  }
  if(path==='/api/contracts/report'&&method==='GET'){
   const date=day(url.searchParams.get('date'));

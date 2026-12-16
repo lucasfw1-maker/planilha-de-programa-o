@@ -81,6 +81,8 @@ function applyUnitSession(session) {
   state.units = session.units;
   const wanted = new URLSearchParams(location.search).get('unidade');
   state.unitId = session.units?.some(unit=>unit.id===wanted) ? wanted : session.unitId;
+  state.agendaVersion = null;
+  invalidatePageMeta();
   apiRequests.clear();
 }
 function unitLabel(fallback='Cascavel · PR') {
@@ -167,7 +169,7 @@ function managementGoalUnit() {
 }
 function api(path, options = {}) {
   const method=(options.method||'GET').toUpperCase();
-  if(method!=='GET'){apiRequests.clear();return requestApi(path,options);}
+  if(method!=='GET'){invalidatePageMeta();apiRequests.clear();return requestApi(path,options);}
   if(options.signal||Object.keys(options).length)return requestApi(path,options);
   return apiRequests.run(JSON.stringify([state.user?.id??null,state.unitId??null,path]),()=>requestApi(path,options));
 }
@@ -180,7 +182,7 @@ async function requestApi(path, options = {}) {
     if (response.status === 401 && state.user) { state.user = null; clearInterval(poll); modal.close(); await boot(); }
     throw new Error(data.error || 'Não foi possível concluir.');
   }
-  if(options.method&&options.method.toUpperCase()!=='GET')apiRequests.clear();
+  if(options.method&&options.method.toUpperCase()!=='GET'){invalidatePageMeta();apiRequests.clear();}
   if(options.method&&Array.isArray(data?.warnings))data.warnings.forEach(warning=>toast(warning));
   return data;
 }
@@ -258,24 +260,34 @@ function monthRange(date) {
   const d=new Date(date+'T12:00:00'), last=new Date(d.getFullYear(),d.getMonth()+1,0);
   return [date.slice(0,8)+'01',`${last.getFullYear()}-${String(last.getMonth()+1).padStart(2,'0')}-${String(last.getDate()).padStart(2,'0')}`];
 }
-let pageLoadGeneration=0,refreshGeneration=0,managementGoalGeneration=0;
+let pageLoadGeneration=0,refreshGeneration=0,managementGoalGeneration=0,metaReadAt=0,metaGeneration=0;
+function invalidatePageMeta(){metaReadAt=0;metaGeneration++;}
 const shiftPages=['shiftRoster','shiftEditor','shiftHistory','shiftReport'];
 function permissionRole(){return state.user?.permissionRole||state.user?.role;}
 function isProductionWeighbridge(){return state.user?.role==='balanca_producao';}
 function isScheduleViewer(){return permissionRole()==='consulta_programacao'||isProductionWeighbridge();}
-function backgroundRefreshAllowed(){const resolve=$('#ticket-answer-form [name=resolve]');return !modal.open&&!document.activeElement?.matches('input,select,textarea')&&!$('#ticket-answer-form textarea')?.value&&!$('#ticket-answer-form [type=file]')?.files.length&&(!resolve||resolve.checked===resolve.defaultChecked);}
+function backgroundRefreshAllowed(){const resolve=$('#ticket-answer-form [name=resolve]');return !$('#page-content')?.hasAttribute('aria-busy')&&!modal.open&&!document.activeElement?.matches('input,select,textarea')&&!$('#ticket-answer-form textarea')?.value&&!$('#ticket-answer-form [type=file]')?.files.length&&(!resolve||resolve.checked===resolve.defaultChecked);}
+function reusePageMeta(options){return options.navigation&&metaReadAt>0&&Date.now()-metaReadAt<15000;}
+async function agendaSnapshot(path,options){
+ // Anchor polling to a revision observed before the data reads, even if it is older.
+ const version=options.agendaVersion??state.agendaVersion??await api('/agenda-version');
+ return {version,rows:await api(path)};
+}
 async function loadScheduleViewer(options) {
- const generation=++pageLoadGeneration,page=state.page,isAgenda=page==='agenda';
+ const generation=++pageLoadGeneration,page=state.page,isAgenda=page==='agenda',metadataGeneration=metaGeneration;
  const date=isProductionWeighbridge()?shift(today(),1):loadingReportDate();
  const [from,to]=isAgenda?range():[date,date];
  const path=isAgenda?'/appointments':'/report';
- const [meta,agendaVersion,rows]=await Promise.all([api('/meta'),api('/agenda-version'),api(path+'?'+new URLSearchParams({from,to}))]);
+ const reuseMeta=reusePageMeta(options);
+ const [meta,{version:agendaVersion,rows}]=await Promise.all([reuseMeta?state.meta:api('/meta'),agendaSnapshot(path+'?'+new URLSearchParams({from,to}),options)]);
  if(generation!==pageLoadGeneration||page!==state.page||(options.canCommit&&!options.canCommit()))return false;
  Object.assign(state,{meta,agendaVersion,requests:[],appointments:isAgenda?rows:[],report:isAgenda?[]:rows,maintenances:[],equipmentCalendar:[],loadingEquipmentMaintenance:[]});
+ if(!reuseMeta&&metadataGeneration===metaGeneration)metaReadAt=Date.now();
  if(!isAgenda&&isProductionWeighbridge())state.loadingDate=date;
  return true;
 }
 async function load(options={}) {
+ if(options.canCommit&&!options.canCommit())return false;
  if(isScheduleViewer()&&!(isProductionWeighbridge()&&shiftPages.includes(state.page))){
   if(state.page!=='agenda'&&state.page!=='next')state.page='agenda';
   return loadScheduleViewer(options);
@@ -284,14 +296,15 @@ async function load(options={}) {
  if(engineeringRole()&&!['tickets','ticketView','ticketReport','ticketLabDocument',...labPages].includes(state.page))state.page='tickets';
  if(state.user.role==='manutencao'&&!['equipmentMaintenance','maintenanceReport'].includes(state.page))state.page='equipmentMaintenance';
  const generation=++pageLoadGeneration,page=state.page,patch={},tasks=[];
- const goalGeneration=managementGoalGeneration;
- const fetchState=(key,path)=>tasks.push(api(path).then(value=>{patch[key]=value;}));
- fetchState('meta','/meta');
+ const goalGeneration=managementGoalGeneration,metadataGeneration=metaGeneration;
+ const readState=(key,path)=>api(path).then(value=>{patch[key]=value;});
+ const fetchState=(key,path)=>tasks.push(readState(key,path));
+ if(!reusePageMeta(options))fetchState('meta','/meta');
  if(canAppointmentChanges()){if(page==='requests')fetchState('appointmentChanges','/appointment-change-requests');}else{patch.appointmentChangeSummary=null;patch.appointmentChanges=[];}
  if(engineeringRole()||labOperator()||state.user.role==='manutencao'){patch.requests=[];patch.appointments=[];}
  if(!canTickets()){patch.ticketSummary=null;patch.technicalTickets=[];}
  if(!['manutencao','gerente','programador','controlador','gerente_concresuper'].includes(permissionRole())){patch.maintenanceSummary=null;patch.maintenanceJobs=[];}
- if(canTickets()||canAppointmentChanges()||['manutencao','gerente','programador','controlador','gerente_concresuper'].includes(permissionRole()))tasks.push(api('/notification-summary').then(summary=>Object.assign(patch,summary)));
+ if(!options.navigation&&(canTickets()||canAppointmentChanges()||['manutencao','gerente','programador','controlador','gerente_concresuper'].includes(permissionRole())))tasks.push(api('/notification-summary').then(summary=>Object.assign(patch,summary)));
  if(['pumpPrograms','pumpProgramReport'].includes(page)&&isManager()){
   state.pumpProgramFilters??={from:monthRange(state.date||today())[0],to:monthRange(state.date||today())[1],pump_id:''};
   if(page==='pumpPrograms')fetchState('pumpPrograms','/pump-programs?'+new URLSearchParams(state.pumpProgramFilters));
@@ -332,17 +345,20 @@ async function load(options={}) {
  if(page==='equipmentMaintenance'){const [from,to]=monthRange((state.equipmentMonth||today().slice(0,7))+'-01');fetchState('equipmentCalendar','/equipment-maintenance/calendar?'+new URLSearchParams({from,to}));}
  if(page==='maintenanceReport')fetchState('maintenanceReport','/equipment-maintenance/report?'+new URLSearchParams({...state.maintenanceReportFilters,branch:''}));
  if(['home','agenda'].includes(page)){
-  const [from,to]=page==='home'?[today(),shift(today(),6)]:state.mode==='month'?monthRange(state.date):range(),goalMonth=state.goalMonth||state.date.slice(0,7),manager=isManager();
-  tasks.push(api('/agenda-version').then(async version=>{
+  const date=state.date,goalMonth=state.goalMonth||date.slice(0,7),manager=isManager();
+  const [from,to]=page==='home'?[today(),shift(today(),6)]:state.mode==='month'?monthRange(date):range();
+  const readAgenda=version=>{
    patch.agendaVersion=version;
-   const reads=[api(`/appointments?from=${from}&to=${to}`).then(value=>{patch.appointments=value;})];
+   const reads=[readState('appointments',`/appointments?from=${from}&to=${to}`)];
    if(page==='agenda'){
-    if(manager)reads.push(api('/cb-utilization?date='+state.date).then(value=>{patch.cbUtilization=value;}));
-    reads.push(api(`/maintenance?from=${from}&to=${to}`).then(value=>{patch.maintenances=value;}),api('/equipment-maintenance/calendar?'+new URLSearchParams({from,to})).then(value=>{patch.equipmentCalendar=value;}));
-    if(manager)reads.push(api(`/fleet?from=${from}&to=${to}`).then(value=>{patch.fleet=value;}),api('/production?month='+goalMonth).then(value=>{patch.production=value;}));else{patch.fleet=null;patch.production=null;}
+    reads.push(readState('maintenances',`/maintenance?from=${from}&to=${to}`),readState('equipmentCalendar','/equipment-maintenance/calendar?'+new URLSearchParams({from,to})));
+    if(manager)reads.push(readState('cbUtilization','/cb-utilization?date='+date),readState('fleet',`/fleet?from=${from}&to=${to}`),readState('production','/production?month='+goalMonth));
+    else{patch.fleet=null;patch.production=null;}
    }
-   await Promise.all(reads);
-  }));
+   return Promise.all(reads);
+  };
+  const observedVersion=options.agendaVersion??state.agendaVersion;
+  tasks.push(observedVersion?readAgenda(observedVersion):api('/agenda-version').then(readAgenda));
  }
 
  if(['home','agenda','requests'].includes(page))fetchState('requests','/requests');
@@ -391,12 +407,25 @@ async function load(options={}) {
   }
  }
  if(patch.ticketSummary)patch.ticketNeedsRefresh=false;if(patch.maintenanceSummary)patch.maintenanceNeedsRefresh=false;
+ if(patch.meta&&metadataGeneration===metaGeneration)metaReadAt=Date.now();
  Object.assign(state,patch);const ownProfile=patch.meta?.profiles?.find(p=>p.id===state.user?.id);if(ownProfile)state.user.name=ownProfile.name;return true;
 }
 async function refresh() {
- const generation=++refreshGeneration,content=$('#page-content');
+ const generation=++refreshGeneration;
+ const visible=$('#page-content');
+ const navigation=Boolean(visible&&(visible.dataset.renderedPage!==state.page||visible.hasAttribute('data-navigation-pending')));
+ if(navigation)render({loading:true});
+ const content=$('#page-content');
  if(content){content.setAttribute('aria-busy','true');content.classList.add('page-is-loading');if(!$('.page-loading-status',content)){const status=document.createElement('div');status.className='page-loading-status';status.setAttribute('role','status');status.textContent='Carregando…';content.prepend(status);}}
- try{if(await load())render();}catch(e){if(generation===refreshGeneration)toast(e.message,true);}finally{if(generation===refreshGeneration&&content?.isConnected){content.removeAttribute('aria-busy');content.classList.remove('page-is-loading');$('.page-loading-status',content)?.remove();}}
+ try{
+  if(await load({navigation})&&generation===refreshGeneration)render();
+ }catch(e){
+  if(generation===refreshGeneration&&state.user){
+   if(navigation&&content?.isConnected)render({error:e.message});else toast(e.message,true);
+  }
+ }finally{
+  if(generation===refreshGeneration&&content?.isConnected){content.removeAttribute('aria-busy');content.classList.remove('page-is-loading');$('.page-loading-status',content)?.remove();}
+ }
 }
 
 function isManager() {return ['programador','gerente','controlador','gerente_concresuper'].includes(permissionRole());}
@@ -409,14 +438,62 @@ function navGroup(page,name,ico,children){
  const open=Boolean(state.navGroups?.[page]);
  return `<div class="nav-group" data-nav-group="${page}"><div class="nav-group-row">${nav(page,name,ico)}<button class="nav-expand" data-nav-expand="${page}" aria-label="${open?'Fechar':'Abrir'} menus de ${name}" aria-expanded="${open}" aria-controls="nav-submenu-${page}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${open?'m6 15 6-6 6 6':'m6 9 6 6 6-6'}"/></svg></button></div><div class="nav-submenu" id="nav-submenu-${page}" ${open?'':'hidden'}>${children}</div></div>`;
 }
-function render() {
+function pageTitle(weighbridge,readOnly) {
+  return ({
+    shiftRoster:weighbridge?'Escala de motoristas CB':'Escala',
+    shiftEditor:'Montar escala',
+    shiftHistory:'Escalas salvas',
+    shiftReport:'Prévia da escala',
+    home:'Início',
+    agenda:'Agenda de obras',
+    requests:'Solicitações',
+    reports:'Relatórios',
+    next:readOnly&&!weighbridge?'Agenda de carregamentos':'Agenda de amanhã',
+    settings:'Configurações',
+    changes:'Cancelamentos e remarcações',
+    customers:'Clientes',
+    contracts:'Contratos Ativos',
+    contractReport:'Relatório de contratos',
+    customerContractReport:'Relatório do cliente',
+    production:'Produção e metas',
+    laboratory:'Laboratório',
+    labSpecimens:'CPs e rompimentos',
+    labDocuments:'Laudos',
+    labDocument:'Laudo laboratorial',
+    labReports:'Relatórios do laboratório',
+    labMoisture:'Umidade da areia',
+    labMoldingSheet:'Ficha de moldagem',
+    labTrials:'Ensaios',
+    labTrial:'Detalhes do ensaio',
+    labTrialMaterials:'Cimentos e aditivos',
+    labTrialReport:'Relatório de ensaio',
+    ticketLabDocument:'Laudo do chamado',
+    tickets:'Chamados Técnico/Comercial',
+    ticketView:'Detalhes do chamado',
+    ticketReport:'Relatório de chamados',
+    equipmentMaintenance:'Manutenção',
+    maintenanceInbox:'Negociação de manutenções',
+    maintenanceReport:'Relatório de manutenção',
+    management:'Gerência',
+    pumpPrograms:'Programação Equipamentos',
+    pumpProgramReport:'Prévia da programação'
+  })[state.page]||'Operação';
+}
+function render({loading=false,error=null}={}) {
   state.navGroups??={};
   if(state.navPage!==state.page){if(['agenda','requests','next','shiftRoster','shiftEditor','shiftHistory','shiftReport','pumpPrograms','pumpProgramReport'].includes(state.page))state.navGroups.agenda=true;if(['customers','contracts','contractReport','customerContractReport'].includes(state.page))state.navGroups.customers=true;if(labPages.includes(state.page))state.navGroups.laboratory=true;state.navPage=state.page;}
   const weighbridge=isProductionWeighbridge(),readOnly=isScheduleViewer();
+  const title=pageTitle(weighbridge,readOnly);
+  const pendingPage=loading||error!==null;
+  const pageHeading=state.page==='requests'?(isManager()?'Solicitações de reserva':'Minhas solicitações'):title;
+  const contents=pendingPage?heading(pageHeading,'')+(error===null?'<div class="page-transition" aria-hidden="true"></div>':`<div class="notice" role="alert">${esc(error)} <button type="button" id="retry-page">Tentar novamente</button></div>`):pageContent();
   const scheduleNav=nav('agenda','Agenda de obras','calendar')+nav('next',weighbridge?'Agenda de amanhã':'Agenda de carregamentos','truck')+(weighbridge?nav('shiftRoster','Escala de motoristas CB','users'):'');
   const pending=readOnly?0:bookingInformationPendingCount()+appointmentChangePendingCount()+(canTickets()?ticketPendingCount():0)+state.requests.filter(r=>r.status==='pendente').length+maintenancePendingCount(state.user.role==='manutencao'?'maintenance':'logistics');
-  app.innerHTML=`<div class="shell"><aside class="sidebar">${brand()}<div class="nav-caption">OPERAÇÃO</div><nav>${readOnly?scheduleNav:labOperator()?labNavigation():engineeringRole()?nav('tickets','Chamados Técnico/Comercial','request',ticketPendingCount())+labNavigation():state.user.role==='manutencao'?nav('equipmentMaintenance','Manutenção','wrench'):`${nav('home','Início','home')}${navGroup('agenda','Agenda de obras','calendar',nav('requests',isManager()?'Solicitações':'Minhas solicitações','request',pending)+(isManager()?nav('next','Agenda de amanhã','truck')+nav('shiftRoster','Escala','users')+nav('pumpPrograms','Programação Equipamentos','boomTruck'):''))}${nav(['changes','production'].includes(state.page)?state.page:'reports','Relatórios','chart')}${navGroup('customers','Clientes','users',isManager()?nav('contracts','Contratos Ativos','request'):'')}${canManageProduction()?nav('management','Gerência','pump'):''}${canMaintenance()?nav('equipmentMaintenance','Manutenção','wrench'):''}${canTickets()?nav('tickets','Chamados Técnico/Comercial','request',ticketPendingCount()):''}${canLab()?labNavigation():''}${state.user.role==='programador'?nav('settings','Configurações','settings'):''}`}<button class="nav-item" id="my-password">${icon('settings')} Alterar senha</button></nav><div class="sidebar-bottom"><div class="unit-tag">UNIDADE ATUAL${state.units?.length>1?unitSwitcher('unit-switch-sidebar','Unidade atual'):`<strong>${esc(unitLabel())}</strong>`}</div><div class="user-box">${readOnly?profileAvatar(state.user.id,state.user.name):`<button class="profile-photo-button" id="my-photo" aria-label="Alterar foto de perfil">${profileAvatar(state.user.id,state.user.name)}</button>`}<div><strong>${state.user.role==='programador'?programmerCrown+' ':''}${esc(state.user.name)}</strong><small>${roleNames[state.user.role]}</small></div><button class="logout" data-logout aria-label="Sair">${icon('logout')}</button></div></div></aside><main class="main"><header class="topbar"><div class="breadcrumb">Operação ${icon('right')} <strong>${({shiftRoster:weighbridge?'Escala de motoristas CB':'Escala',shiftEditor:'Montar escala',shiftHistory:'Escalas salvas',shiftReport:'Prévia da escala',home:'Início',agenda:'Agenda de obras',requests:'Solicitações',reports:'Relatórios',next:readOnly&&!weighbridge?'Agenda de carregamentos':'Agenda de amanhã',settings:'Configurações',changes:'Cancelamentos e remarcações',customers:'Clientes',contracts:'Contratos Ativos',contractReport:'Relatório de contratos',customerContractReport:'Relatório do cliente',production:'Produção e metas',laboratory:'Laboratório',labSpecimens:'CPs e rompimentos',labDocuments:'Laudos',labDocument:'Laudo laboratorial',labReports:'Relatórios do laboratório',labMoisture:'Umidade da areia',labMoldingSheet:'Ficha de moldagem',labTrials:'Ensaios',labTrial:'Detalhes do ensaio',labTrialMaterials:'Cimentos e aditivos',labTrialReport:'Relatório de ensaio',ticketLabDocument:'Laudo do chamado',tickets:'Chamados Técnico/Comercial',ticketView:'Detalhes do chamado',ticketReport:'Relatório de chamados',equipmentMaintenance:'Manutenção',maintenanceInbox:'Negociação de manutenções',maintenanceReport:'Relatório de manutenção',management:'Gerência'})[state.page]}</strong></div><div class="top-actions">${readOnly?'':`<button class="top-profile" id="top-profile" aria-label="Meu perfil">${profileAvatar(state.user.id,state.user.name)}<span>${esc(state.user.name.split(' ')[0])}</span></button>`}<span class="live"><i class="dot"></i> ${esc(unitLabel())}</span>${readOnly?'':`<button class="icon-only" id="notifications" aria-label="Notificações">${icon('bell')}${pending?`<span class="badge pendente">${pending}</span>`:''}</button>`}<button class="icon-only mobile-password" id="mobile-password" aria-label="Alterar minha senha">${icon('settings')}</button><button class="icon-only" data-logout aria-label="Sair">${icon('logout')}</button></div></header><div class="content"><div class="branch-tabs"><button class="branch-tab${state.units?.length>1?' branch-tab-with-switch':''}" type="button">${icon('pin')} ${esc(unitLabel())}</button>${state.units?.length>1?unitSwitcher('unit-switch-mobile','Trocar unidade'):''}<span class="branch-note">Unidade de programação</span>${state.page==='home'?'<div id="online-users" class="online-users" role="group" aria-label="Usuários online"></div>':''}</div><section id="page-content">${pageContent()}</section><footer class="footer-note"><span>ConcretLog · Tecnologia que move o concreto</span><span>Horários locais de ${esc(unitName())} · UTC−3</span></footer></div></main></div>`;
-  bindShell();bindPage();renderOnlineUsers();
+  app.innerHTML=`<div class="shell"><aside class="sidebar">${brand()}<div class="nav-caption">OPERAÇÃO</div><nav>${readOnly?scheduleNav:labOperator()?labNavigation():engineeringRole()?nav('tickets','Chamados Técnico/Comercial','request',ticketPendingCount())+labNavigation():state.user.role==='manutencao'?nav('equipmentMaintenance','Manutenção','wrench'):`${nav('home','Início','home')}${navGroup('agenda','Agenda de obras','calendar',nav('requests',isManager()?'Solicitações':'Minhas solicitações','request',pending)+(isManager()?nav('next','Agenda de amanhã','truck')+nav('shiftRoster','Escala','users')+nav('pumpPrograms','Programação Equipamentos','boomTruck'):''))}${nav(['changes','production'].includes(state.page)?state.page:'reports','Relatórios','chart')}${navGroup('customers','Clientes','users',isManager()?nav('contracts','Contratos Ativos','request'):'')}${canManageProduction()?nav('management','Gerência','pump'):''}${canMaintenance()?nav('equipmentMaintenance','Manutenção','wrench'):''}${canTickets()?nav('tickets','Chamados Técnico/Comercial','request',ticketPendingCount()):''}${canLab()?labNavigation():''}${state.user.role==='programador'?nav('settings','Configurações','settings'):''}`}<button class="nav-item" id="my-password">${icon('settings')} Alterar senha</button></nav><div class="sidebar-bottom"><div class="unit-tag">UNIDADE ATUAL${state.units?.length>1?unitSwitcher('unit-switch-sidebar','Unidade atual'):`<strong>${esc(unitLabel())}</strong>`}</div><div class="user-box">${readOnly?profileAvatar(state.user.id,state.user.name):`<button class="profile-photo-button" id="my-photo" aria-label="Alterar foto de perfil">${profileAvatar(state.user.id,state.user.name)}</button>`}<div><strong>${state.user.role==='programador'?programmerCrown+' ':''}${esc(state.user.name)}</strong><small>${roleNames[state.user.role]}</small></div><button class="logout" data-logout aria-label="Sair">${icon('logout')}</button></div></div></aside><main class="main"><header class="topbar"><div class="breadcrumb">Operação ${icon('right')} <strong>${title}</strong></div><div class="top-actions">${readOnly?'':`<button class="top-profile" id="top-profile" aria-label="Meu perfil">${profileAvatar(state.user.id,state.user.name)}<span>${esc(state.user.name.split(' ')[0])}</span></button>`}<span class="live"><i class="dot"></i> ${esc(unitLabel())}</span>${readOnly?'':`<button class="icon-only" id="notifications" aria-label="Notificações">${icon('bell')}${pending?`<span class="badge pendente">${pending}</span>`:''}</button>`}<button class="icon-only mobile-password" id="mobile-password" aria-label="Alterar minha senha">${icon('settings')}</button><button class="icon-only" data-logout aria-label="Sair">${icon('logout')}</button></div></header><div class="content"><div class="branch-tabs"><button class="branch-tab${state.units?.length>1?' branch-tab-with-switch':''}" type="button">${icon('pin')} ${esc(unitLabel())}</button>${state.units?.length>1?unitSwitcher('unit-switch-mobile','Trocar unidade'):''}<span class="branch-note">Unidade de programação</span>${state.page==='home'?'<div id="online-users" class="online-users" role="group" aria-label="Usuários online"></div>':''}</div><section id="page-content" data-rendered-page="${esc(state.page)}"${pendingPage?' data-navigation-pending':''}>${contents}</section><footer class="footer-note"><span>ConcretLog · Tecnologia que move o concreto</span><span>Horários locais de ${esc(unitName())} · UTC−3</span></footer></div></main></div>`;
+  bindShell();
+  if(!pendingPage)bindPage();
+  if(error!==null)$('#retry-page').onclick=refresh;
+  renderOnlineUsers();
 }
 function pageContent() {return ({pumpPrograms:pumpProgramsPage,pumpProgramReport:pumpProgramReportPage,shiftRoster:shiftRosterPage,shiftEditor:shiftEditorPage,shiftHistory:shiftHistoryPage,shiftReport:shiftReportPage,labTrials:labTrialsPage,labTrial:labTrialPage,labTrialMaterials:labTrialMaterialsPage,labTrialReport:labTrialPage,laboratory:labSamplesPage,labSpecimens:labSpecimensPage,labDocuments:labDocumentsPage,labDocument:labDocumentPage,labReports:labReportPage,labMoisture:labMoisturePage,labMoldingSheet:labMoldingSheetPage,ticketLabDocument:labDocumentPage,tickets:ticketsPage,ticketView:ticketViewPage,ticketReport:ticketReportPage,home:homePage,agenda:agendaPage,requests:requestsPage,reports:reportPage,next:nextPage,settings:settingsPage,changes:changesPage,customers:customersPage,contracts:contractsPage,contractReport:contractReportPage,customerContractReport:customerContractReportPage,production:productionReportPage,equipmentMaintenance:equipmentMaintenancePage,maintenanceInbox:maintenanceInboxPage,maintenanceReport:maintenanceReportPage,management:managementPage})[state.page]();}
 function stat(label,value,unit,note,ico) {return `<div class="stat"><div class="stat-top">${label}<span class="stat-icon">${icon(ico)}</span></div><div class="stat-value">${value} <span>${unit}</span></div><small>${note}</small></div>`;}
@@ -454,11 +531,12 @@ function booking(a) {
   const identity=foreignBooking?bookingSellerIdentity(a):sellerIdentity(a.seller_id,a.seller_name);
   const canEditInformation=!readOnly&&!foreignBooking,canRequestChange=seller&&a.own_booking;
   const informationComplete=canEditInformation&&BookingInformation.complete(a);
+  const customer=esc(customerName(a.customer)),address=esc(addressName(a.work));
   return `<div class="booking-entry ${manager?'has-cb-edit':''}">
     <${tag} class="booking ${a.type==='convencional'?'conventional':''} ${a.status}" ${manager?`data-booking="${a.id}"`:''}>
       <div class="booking-time"><span>${a.start} — ${endTime(a)}</span><span>${num(a.planned_volume)} m³</span></div>
-      <strong>${esc(customerName(a.customer))}</strong>
-      <p>${esc(displayPiece(a.piece))} · ${esc(displayCardResistance(a.resistance))}<br>${esc(addressName(a.work))}</p>
+      <strong title="${customer}">${customer}</strong>
+      <p>${esc(displayPiece(a.piece))} · ${esc(displayCardResistance(a.resistance))}<span class="booking-address" title="${address}">${address}</span></p>
       ${a.slump?`<p class="booking-slump">${esc(displaySlump(a.slump))}</p>`:''}
       ${reference?`<p class="booking-reference">${esc(reference)}</p>`:''}
       <div class="booking-footer"><span>${identity}</span><span class="booking-trip-estimate"><span>${a.trips} viagens</span><small>${requiredCBs} ${requiredCBs===1?'CB necessário':'CBs necessários'}</small></span></div>
@@ -720,7 +798,7 @@ function weighbridgeReportDateChanged(){
 async function refreshAgendaWhenChanged() {
   const page=state.page,version=await api('/agenda-version');
   if(page!==state.page||(version.version===state.agendaVersion?.version&&!weighbridgeReportDateChanged())||modal.open||document.activeElement?.matches('input,select,textarea')||$('#page-content')?.hasAttribute('aria-busy'))return;
-  if(await load({canCommit:backgroundRefreshAllowed}))render();
+  if(await load({agendaVersion:version,canCommit:backgroundRefreshAllowed}))render();
 }
 function startPolling() {
   clearInterval(poll);startPresence();
@@ -753,7 +831,11 @@ function startPolling() {
       const requests=await api('/requests');
       const changed=requests.filter(r=>isManager()?(!seen.has(r.id)&&r.status==='pendente'):(seen.has(r.id)&&seen.get(r.id)!==r.status));
       state.requests=requests;
-      if(state.page==='contracts'&&!modal.open){const rows=await api('/contracts?status='+(state.contractStatus||'ativo'));if(JSON.stringify(rows)!==JSON.stringify(state.contracts)||state.contractDay!==today()){state.contracts=rows;state.contractDay=today();render();}}
+      if(state.page==='contracts'&&backgroundRefreshAllowed()){
+       const generation=pageLoadGeneration,status=state.contractStatus||'ativo';
+       const rows=await api('/contracts?status='+status);
+       if(generation===pageLoadGeneration&&state.page==='contracts'&&backgroundRefreshAllowed()&&(JSON.stringify(rows)!==JSON.stringify(state.contracts)||state.contractDay!==today())){state.contracts=rows;state.contractDay=today();render();}
+      }
       // Do not lose popups while another form is being filled out.
       if(changed.length){if(!modal.open){showNotifications(changed);changed.forEach(r=>seen.set(r.id,r.status));}else toast('Há novas atualizações nas solicitações.');}
       requests.filter(r=>!changed.includes(r)).forEach(r=>seen.set(r.id,r.status));
@@ -1281,7 +1363,7 @@ function profileAvatar(id,name,{unitId,photoVersion,central=false}={}){
  const scope=central?'':unitId?'&unit='+encodeURIComponent(unitId):unitQuery();
  return id&&version?`<img class="profile-avatar" src="${path}?v=${esc(version)}${scope}" alt="Foto de ${esc(name||profile?.name)}">`:`<span class="avatar profile-avatar" aria-hidden="true">${esc((name||'?').split(/\s+/).filter(Boolean).map(x=>x[0]).slice(0,2).join(''))}</span>`;
 }
-function bookingSellerIdentity(a){return a.seller_photo_version?`<span class="seller-identity"><img class="profile-avatar" src="/api/appointments/${a.id}/seller-photo?v=${esc(a.seller_photo_version)}${unitQuery()}" alt="Foto de ${esc(a.seller_name)}"><span>${esc(a.seller_name||'—')}</span></span>`:sellerIdentity(a.seller_id,a.seller_name);}
+function bookingSellerIdentity(a){return a.seller_photo_version?`<span class="seller-identity"><img class="profile-avatar" src="/api/appointments/${a.id}/seller-photo?v=${esc(a.seller_photo_version)}${unitQuery()}" alt="Foto de ${esc(a.seller_name)}" loading="lazy" decoding="async"><span>${esc(a.seller_name||'—')}</span></span>`:sellerIdentity(a.seller_id,a.seller_name);}
 function sellerIdentity(id,name,options){id ||= state.meta?.profiles?.find(p=>p.name===name)?.id;return `<span class="seller-identity">${profileAvatar(id,name,options)}<span>${esc(name||'—')}</span></span>`;}
 function openProfilePhoto(user=state.user,fromTeam=false){
  const own=user.id===state.user.id;

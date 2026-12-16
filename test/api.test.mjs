@@ -462,6 +462,8 @@ test('contratos recuperam a concretagem da obra correta e acompanham a unificaç
  for(const address of ['Rua A','Rua B']){const saved=await request('/contracts',{method:'POST',cookie:controller,data:{customer_id:customer.id,work_name:'Edifício '+address,address,next_contact:today}});assert.equal(saved.status,200,JSON.stringify(saved.body));ids.push(saved.body.id);}
  const rows=(await request('/contracts',{cookie:controller})).body;assert.equal(rows.find(c=>c.id===ids[0]).last_piece,'Fundação A');assert.equal(rows.find(c=>c.id===ids[0]).last_volume,11);assert.equal(rows.find(c=>c.id===ids[1]).last_piece,'Laje B');
  const info=(await request('/contracts/customer-info?id='+customer.id,{cookie:controller})).body;assert.equal(info.completed.length,2);assert.deepEqual(new Set(info.addresses),new Set(['RUA A','RUA B']));
+ assert(info.works.some(work=>work.address==='RUA A'&&work.work_name==='Edifício Rua A'));
+ assert(info.works.some(work=>work.address==='RUA B'&&work.work_name==='Edifício Rua B'));
  assert.equal((await request('/appointments',{method:'POST',cookie:controller,data:{...booking,customer:'Destino contratos',seller_id:seller.id,type:'convencional',work:'Rua C'}})).status,200);
  const destination=(await request('/customers?q=Destino contratos',{cookie:manager})).body[0],preview=(await request('/customers/'+customer.id+'/edit-preview?name=Destino%20contratos',{cookie:admin})).body;
  assert.equal((await request('/customers/'+customer.id,{method:'PATCH',cookie:admin,data:{name:'Destino contratos',preview_token:preview.preview_token,merge_existing:true}})).status,200);
