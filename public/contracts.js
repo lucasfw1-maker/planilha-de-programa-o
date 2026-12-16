@@ -7,7 +7,7 @@ function contractFollowup(c={}){return `<label class="span-2">Observação da co
 function contractWhatsapp(c){const phone=(c.contact_phone||'').replace(/\D/g,'');return phone?`<a class="contract-whatsapp" href="https://wa.me/55${phone}" target="_blank" rel="noopener noreferrer">Abrir conversa no WhatsApp ↗</a>`:'<p class="muted">Cadastre um telefone com DDD para abrir o WhatsApp.</p>';}
 async function contractForm(current,seed={}){
  const c=current||seed;
- dialog(current?'Editar contrato':'Adicionar contrato ativo','Um contrato por obra. Você pode cadastrar outras obras do mesmo cliente.',`<form id="contract-form">${current?`<button type="button" id="contract-customer-report">${icon('chart')} Relatório do cliente</button>`:''}<div class="form-grid"><label class="span-2">Buscar cliente cadastrado<input id="contract-search" placeholder="Digite parte do nome"></label><label class="span-2">Cliente já cadastrado<select name="customer_id" id="contract-customer"><option value="">Novo cliente — preencher abaixo</option>${c.customer_id?`<option value="${c.customer_id}" selected>${esc(c.customer)}</option>`:''}</select><small id="contract-customer-status" class="muted" role="status" hidden></small></label><label class="span-2">Nome do cliente *<input name="customer" required maxlength="200" value="${esc(c.customer||'')}"></label><label>Vendedor responsável *<select name="seller_id" aria-label="Vendedor responsável *" required><option value="">Selecione</option>${state.meta.sellers.map(s=>`<option value="${s.id}" ${s.id===c.seller_id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label><label>Nome da obra *<input name="work_name" maxlength="200" required value="${esc(c.work_name||'')}"></label><label class="span-2">Obras cadastradas<select id="contract-address" disabled><option value="">Nova obra — digitar abaixo</option></select></label><label class="span-2">Endereço da obra *<input name="address" maxlength="500" required value="${esc(c.address||'')}"></label>${contactInputs(c)}<label>Última peça concretada<input name="last_piece" maxlength="200" value="${esc(c.last_piece||'')}"></label><label>Data da última concretagem<input type="date" name="last_date" max="${today()}" value="${c.last_date||''}"></label><label>Último volume entregue (m³)<input type="number" title="Use múltiplos de 0,5 m³" min="0" step="0.5" name="last_volume" value="${c.last_volume??''}"></label><label>Próximo contato *<input type="date" name="next_contact" required value="${c.next_contact||today()}"></label></div><div class="hint">Ao escolher um cliente e uma obra, os dados e a última concretagem concluída são recuperados. Revise os dados antes de salvar.</div>${footer('Salvar contrato')}</form>`,async data=>{await api(current?'/contracts/'+c.id:'/contracts',{method:current?'PATCH':'POST',body:JSON.stringify({...data,expected_version:c.version})});modal.close();toast('Contrato salvo.');await refresh();});
+ dialog(current?'Editar contrato':'Adicionar contrato ativo','Um contrato por obra. Você pode cadastrar outras obras do mesmo cliente.',`<form id="contract-form">${current?`<button type="button" id="contract-customer-report">${icon('chart')} Relatório do cliente</button>`:''}<div class="form-grid"><label class="span-2">Buscar cliente cadastrado<input id="contract-search" placeholder="Digite parte do nome"></label><label class="span-2">Cliente já cadastrado<select name="customer_id" id="contract-customer"><option value="">Novo cliente — preencher abaixo</option>${c.customer_id?`<option value="${c.customer_id}" selected>${esc(c.customer)}</option>`:''}</select><small id="contract-customer-status" class="muted" role="status" hidden></small></label><label class="span-2">Nome do cliente *<input name="customer" required maxlength="200" value="${esc(c.customer||'')}"></label><label>Vendedor responsável *<select name="seller_id" aria-label="Vendedor responsável *" required><option value="">Selecione</option>${state.meta.sellers.map(s=>`<option value="${s.id}" ${s.id===c.seller_id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label><label>Nome da obra *<input name="work_name" maxlength="200" required value="${esc(c.work_name||'')}"></label><label class="span-2">Obras cadastradas<select id="contract-address" disabled><option value="">Nova obra — digitar abaixo</option></select></label><label class="span-2">Endereço da obra *<input name="address" maxlength="500" required value="${esc(c.address||'')}"></label>${contactInputs(c)}<label>Última peça concretada<input name="last_piece" maxlength="200" value="${esc(c.last_piece||'')}"></label><label>Data da última concretagem<input type="date" name="last_date" max="${today()}" value="${c.last_date||''}"></label><label>Último volume entregue (m³)<input type="number" title="Use múltiplos de 0,5 m³" min="0" step="0.5" name="last_volume" value="${c.last_volume??''}"></label><label>Próximo contato *<input type="date" name="next_contact" required value="${c.next_contact||today()}"></label></div><div class="hint">Ao escolher um cliente e uma obra, o sistema recupera a última concretagem com volume entregue.</div>${footer('Salvar contrato')}</form>`,async data=>{await api(current?'/contracts/'+c.id:'/contracts',{method:current?'PATCH':'POST',body:JSON.stringify({...data,expected_version:c.version})});modal.close();toast('Contrato salvo.');await refresh();});
  if(current)$('#contract-customer-report',modal).onclick=()=>openContractCustomerReport(c.id);
  bindContractCustomerLookup($('#contract-form',modal));
 }
@@ -22,15 +22,19 @@ function bindContractCustomerLookup(form){
  const isOpen=()=>form.isConnected&&modal.open;
  const setStatus=message=>{status.textContent=message;status.hidden=!message;};
  const set=(name,value)=>{fields[name].value=value??'';};
- function updateLastDelivery(){
+ function updateLastDelivery(preserveStored=false){
   if(!info)return;
   const address=key(fields.address.value),name=key(fields.work_name.value);
   const namesAtAddress=info.works.filter(work=>key(work.address)===address&&work.work_name).map(work=>key(work.work_name));
   const last=info.completed.find(appointment=>{
    const bookedName=key(appointment.work_name);
-   return key(appointment.work)===address&&(!name||bookedName===name||(!bookedName&&namesAtAddress.every(known=>known===name)));
+   if(!address||key(appointment.work)!==address)return false;
+   if(!name)return namesAtAddress.length<=1;
+   return bookedName?bookedName===name:namesAtAddress.every(known=>known===name);
   });
+  if(preserveStored&&(!last||last.date<fields.last_date.value))return;
   set('last_piece',last?.piece);set('last_date',last?.date);set('last_volume',last?.delivered_volume);
+  fields.last_piece.dispatchEvent(new Event('change',{bubbles:true}));
  }
  async function loadCustomers(query,version){
   if(!isOpen())return;
@@ -76,7 +80,7 @@ function bindContractCustomerLookup(form){
    const sameAddress=result.works.filter(work=>key(work.address)===key(fields.address.value));
    const selected=sameAddress.find(work=>key(work.work_name)===key(fields.work_name.value))||(!fields.work_name.value&&sameAddress.length===1?sameAddress[0]:null);
    if(selected){workChoice.selectedIndex=result.works.indexOf(selected)+1;if(prefill)set('work_name',selected.work_name);}
-   if(prefill)updateLastDelivery();
+   if(prefill||selected)updateLastDelivery(!prefill);
   }catch(error){
    if(!isOpen()||version!==customerVersion)return;
    workChoice.innerHTML=workPlaceholder;

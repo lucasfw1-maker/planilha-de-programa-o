@@ -11,7 +11,8 @@ function bindPieceSelectors(root){
   const wrap=document.createElement('div'),codeWrap=document.createElement('div'),code=document.createElement('input'),list=document.createElement('div'),id='piece-options-'+(++pieceSelectSequence);
   wrap.className='piece-select';codeWrap.className='piece-code-wrap';code.className='piece-code';code.type='text';code.inputMode='numeric';code.autocomplete='off';code.placeholder='Código';code.maxLength=3;code.setAttribute('aria-label','Código da peça');code.disabled=input.disabled;code.readOnly=input.readOnly;
   list.className='piece-options';list.id=id;list.hidden=true;list.setAttribute('role','listbox');list.setAttribute('aria-label','Peças a concretar');input.before(wrap);codeWrap.append(code);wrap.append(codeWrap,input,list);
-  const syncCode=()=>{const exact=concretePieces.find(([,name])=>pieceSearchText(name)===pieceSearchText(input.value));code.value=exact?String(exact[0]):'';};syncCode();
+  const syncCode=()=>{const value=pieceSearchText(input.value.replace(/^\s*\d+\s*[•·-]\s*/,''));const exact=concretePieces.find(([,name])=>pieceSearchText(name)===value);code.value=exact?String(exact[0]):'';};syncCode();
+  input.addEventListener('change',syncCode);
   for(const field of [code,input]){field.setAttribute('role','combobox');field.setAttribute('aria-autocomplete','list');field.setAttribute('aria-controls',id);field.setAttribute('aria-expanded','false');}
   let matches=[],active=-1,source=input;
   const close=()=>{list.hidden=true;for(const field of [code,input]){field.setAttribute('aria-expanded','false');field.removeAttribute('aria-activedescendant');}};

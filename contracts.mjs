@@ -9,6 +9,18 @@ function day(value,optional=false){if(optional&&!value)return '';if(typeof value
 async function log(actor,action,id,detail){await run('INSERT INTO audit(user_id,action,entity,entity_id,detail) VALUES(?,?,?,?,?)',actor.id,action,'contrato',id,JSON.stringify(detail));}
 const contractSelect='SELECT k.*,c.name registered_name,c.seller_id registered_seller_id,u.name seller_name FROM active_contracts k LEFT JOIN customers c ON c.id=k.customer_id JOIN users u ON u.id=COALESCE(c.seller_id,k.seller_id)';
 const contractView=row=>({...row,customer:row.registered_name||row.customer,seller_id:row.registered_seller_id||row.seller_id});
+// The quick delivery confirmation records the volume independently of the scheduling status.
+const deliveredFilter="status<>'cancelado' AND date<=? AND delivered_volume>0";
+const deliveryOrder='ORDER BY date DESC,start DESC,id DESC';
+const deliverySite=(seller,customer,address)=>JSON.stringify([seller,customerKey(customer),customerKey(address)]);
+function latestContractDelivery(contract,deliveries,linkedContracts,worksBySite){
+ const site=deliverySite(contract.seller_id,contract.customer,contract.address);
+ const work=customerKey(contract.work_name);
+ // Address matching also supports legacy contracts whose work title differs from the agenda.
+ const requireWorkName=(worksBySite.get(site)?.size??0)>1;
+ return deliveries.find(row=>linkedContracts.get(row.id)===contract.id||
+   deliverySite(row.seller_id,row.customer,row.work)===site&&(!requireWorkName||customerKey(row.work_name)===work));
+}
 export async function readContract(id){
  const row=await one(contractSelect+' WHERE k.id=?',id);
  if(!row)fail('Contrato não encontrado.',404);return contractView(row);
@@ -64,7 +76,7 @@ export async function contractsApi({path,method,url,u,body,createAppointment}){
  if(path==='/api/contracts/customer-info'&&method==='GET'){
   const customer=await one('SELECT * FROM customers WHERE id=?',Number(url.searchParams.get('id')));if(!customer)fail('Cliente não encontrado.',404);
   const [appointments,works]=await Promise.all([
-   query("SELECT * FROM appointments WHERE seller_id=? AND status='concluido' AND date<=? AND delivered_volume>0 ORDER BY date DESC,start DESC,id DESC",customer.seller_id,contractToday()),
+   query(`SELECT * FROM appointments WHERE seller_id=? AND ${deliveredFilter} ${deliveryOrder}`,customer.seller_id,contractToday()),
    customerWorks(customer.id,u)
   ]);
   return {customer,works,addresses:[...new Set(works.map(work=>work.address))],completed:appointments.filter(a=>customerKey(a.customer)===customer.name_key)};
@@ -77,9 +89,25 @@ export async function contractsApi({path,method,url,u,body,createAppointment}){
  if(path==='/api/contracts'&&method==='GET'){
   const status=url.searchParams.get('status')||'ativo';if(!['ativo','encerrado'].includes(status))fail('Filtro inválido.');
   const rows=(await query(contractSelect+' WHERE k.status=? ORDER BY k.next_contact,k.id',status)).map(contractView);
-  const delivered=await query("SELECT * FROM appointments WHERE status='concluido' AND date<=? AND delivered_volume>0 ORDER BY date DESC,start DESC,id DESC",contractToday());
-  const linked=await query('SELECT contract_id,appointment_id FROM contract_bookings');
-  for(const row of rows){const ids=new Set(linked.filter(b=>b.contract_id===row.id).map(b=>b.appointment_id));const last=delivered.find(a=>ids.has(a.id)||(a.seller_id===row.seller_id&&customerKey(a.customer)===customerKey(row.customer)&&customerKey(a.work)===customerKey(row.address)));if(last&&(!row.last_date||last.date>=row.last_date)){row.last_piece=last.piece;row.last_date=last.date;row.last_volume=last.delivered_volume;}row.due=row.next_contact<=contractToday()&&row.status==='ativo';}
+  if(!rows.length)return rows;
+  const today=contractToday();
+  const sellers=[...new Set(rows.map(row=>row.seller_id))];
+  const [delivered,linked,works]=await Promise.all([
+   query(`SELECT id,seller_id,customer,work,work_name,date,piece,delivered_volume FROM appointments WHERE ${deliveredFilter} ${deliveryOrder}`,today),
+   query('SELECT contract_id,appointment_id FROM contract_bookings'),
+   query("SELECT DISTINCT seller_id,customer,work,work_name FROM appointments WHERE work_name<>'' AND seller_id IN (SELECT value FROM json_each(?))",JSON.stringify(sellers))
+  ]);
+  const linkedContracts=new Map(linked.map(row=>[row.appointment_id,row.contract_id]));
+  const worksBySite=new Map();
+  for(const row of works){
+   const site=deliverySite(row.seller_id,row.customer,row.work),names=worksBySite.get(site)??new Set();
+   names.add(customerKey(row.work_name));worksBySite.set(site,names);
+  }
+  for(const row of rows){
+   const last=latestContractDelivery(row,delivered,linkedContracts,worksBySite);
+   if(last&&last.date>=row.last_date){row.last_piece=last.piece;row.last_date=last.date;row.last_volume=last.delivered_volume;}
+   row.due=row.next_contact<=today&&row.status==='ativo';
+  }
   return rows;
  }
  if(path==='/api/contracts'&&method==='POST')return transaction(async()=>{

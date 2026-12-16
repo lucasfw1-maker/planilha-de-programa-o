@@ -470,6 +470,38 @@ test('contratos recuperam a concretagem da obra correta e acompanham a unificaç
  for(const id of ids){const c=(await request('/contracts/'+id,{cookie:controller})).body;assert.equal(c.customer_id,destination.id);assert.equal(c.customer,'DESTINO CONTRATOS');assert.equal(c.version,1);}
 });
 
+test('contratos usam o volume entregue confirmado na agenda para a obra selecionada',async()=>{
+ const customer='Cliente entrega confirmada no cartão',work='Rua Compartilhada',target='Interlagos',other='Obra vizinha',planning='Obra em planejamento';
+ const appointments=[];
+ for(const [date,work_name,piece,volume,status] of [
+  ['2020-01-02',target,'Vigas e lajes',36,undefined],
+  ['2020-01-03',other,'Pilares',48,'andamento'],
+  ['2020-01-04',target,'Sapatas',50,'cancelado'],
+  ['2020-01-05',target,'Laje',0,undefined],
+  ['2020-01-06',planning,'Estaca',null,undefined],
+  ['2088-07-07',target,'Base',64,undefined]
+ ]){
+  const created=await request('/appointments',{method:'POST',cookie:manager,data:{...booking,customer,seller_id:seller.id,type:'convencional',work,work_name,date,piece,planned_volume:35}});
+  assert.equal(created.status,200,JSON.stringify(created.body));
+  if(volume===null)continue;
+  const completed=await request('/appointments/'+created.body.id,{method:'PATCH',cookie:manager,data:{
+   delivered_volume:volume,expected_delivered_volume:null,...(status?{status}:{}),...(status==='cancelado'?{reason:'Obra cancelada para o teste'}:{})
+  }});
+  assert.equal(completed.status,200,JSON.stringify(completed.body));
+  appointments.push(created.body.id);
+ }
+ assert.equal((await request('/appointments/'+appointments[0],{cookie:manager})).body.status,'confirmado');
+ const client=(await request('/customers?q=Cliente entrega confirmada no cartão',{cookie:manager})).body[0];
+ const info=(await request('/contracts/customer-info?id='+client.id,{cookie:manager})).body;
+ assert.deepEqual(info.completed.map(a=>[a.id,a.delivered_volume]),[[appointments[1],48],[appointments[0],36]]);
+ for(const [work_name,piece,date,volume] of [[target,'Vigas e lajes','2020-01-02',36],[other,'Pilares','2020-01-03',48],[planning,'','',null]]){
+  const created=await request('/contracts',{method:'POST',cookie:manager,data:{customer_id:client.id,work_name,address:work,next_contact:'2045-04-11'}});
+  assert.equal(created.status,200,JSON.stringify(created.body));
+  const row=(await request('/contracts',{cookie:manager})).body.find(c=>c.id===created.body.id);
+  assert.deepEqual([row.last_piece,row.last_date,row.last_volume],[piece,date,volume]);
+ }
+});
+
 test('relatórios identificam o nome da obra do contrato ativo pelo cliente, vendedor e endereço',async()=>{
  const customer='Cliente nomes de obras',a=(await request('/appointments',{method:'POST',cookie:controller,data:{...booking,customer,seller_id:seller.id,type:'convencional',work:'Rua do prédio A',work_name:'Residencial Alameda',date:'2027-05-03'}})).body.id;
  const b=(await request('/appointments',{method:'POST',cookie:controller,data:{...booking,customer,seller_id:seller.id,type:'convencional',work:'Rua do prédio B',work_name:'Edifício B',date:'2027-05-03'}})).body.id;
